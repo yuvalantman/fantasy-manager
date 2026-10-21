@@ -953,8 +953,8 @@ class FantasyOptimizerPrefixSuffix:
         top_n: int = 5,
         untradable_players: List[str] = None,
         must_trade_players: List[str] = None,
-        w1: float = 0.75,
-        w2: float = 0.25,
+        w1: float = 1.0,
+        w2: float = 0.0,
         allow_domination_prune: bool = True,
         shortlist_k: int = 60,
         processes: int = None
@@ -1646,8 +1646,8 @@ class FantasyOptimizerPrefixSuffix:
         top_n: int = 5,
         untradable_players: List[str] = None,
         must_trade_players: List[str] = None,
-        w1: float = 0.8,
-        w2: float = 0.2,
+        w1: float = 1.0,
+        w2: float = 0.0,
         allow_domination_prune: bool = True,
         shortlist_k: int = 60
     ) -> List[Dict[str, Any]]:
@@ -2166,8 +2166,8 @@ if __name__ == "__main__":
         top_n=5,
         untradable_players=["Front1"],  # Can't trade best front player
         must_trade_players=[],
-        w1=0.75,
-        w2=0.25,
+        w1=1,
+        w2=0,
         allow_domination_prune=True,
         shortlist_k=30,
         processes=1  # Single process for testing

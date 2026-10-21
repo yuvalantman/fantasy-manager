@@ -10,6 +10,8 @@ from wildcard import WildcardOptimizer
 from data_loader import data_loader
 import time
 import gc
+import os
+import threading
 
 app = Flask(__name__, template_folder="templates", static_folder="templates/static")
 app.secret_key = "super_secret_key"
@@ -27,18 +29,44 @@ app.config["SCHEDULE_DATA"] = schedule_payload["weeks"]
 #data_load.load_schedule()
 
 ## changing temporarily for showing my code
-FULL_PLAYERS_CSV = "data/top_update_players_2026.csv"
+FULL_PLAYERS_CSV = "data/top_update_players_2027.csv"
 ## FULL_PLAYERS_CSV = "data/top_update_players(1).csv"
 #SCHEDULE_CSV = "data/GWSchedule26_11.csv"
 #SECOND_SCHEDULE_CSV ="data/GWSchedule26_11.csv"
-BIWEEKLY_SCHEDULE_CSV = "data/GWSchedule26_4.csv"
+BIWEEKLY_SCHEDULE_CSV = "data/GWSchedule26_2.csv"
 
-full_players_df = pd.read_csv(FULL_PLAYERS_CSV)
+base_players_df = pd.read_csv(FULL_PLAYERS_CSV)  # scraped players
+ADDED_PLAYERS_CSV = "data/added_players.csv"       # players the user added by hand (survive re-scrapes)
+players_lock = threading.Lock()
+if os.path.exists(ADDED_PLAYERS_CSV):
+    added_players_df = pd.read_csv(ADDED_PLAYERS_CSV)
+else:
+    added_players_df = pd.DataFrame(columns=["Player", "$", "Form", "TP.", "MP", "Pos", "team"])
+
+def merge_added_players(base_df):
+    """Players of base_df + hand-added players.
+    A hand-added player is only used while he is NOT in the scraped data: once a scrape contains him,
+    the scraped version wins. Rows of base_df that are stale copies of hand-added players are replaced."""
+    scraped_names = set(base_players_df["Player"].str.lower())
+    added = added_players_df[~added_players_df["Player"].str.lower().isin(scraped_names)]
+    if added.empty:
+        return base_df.copy()
+    base = base_df[~base_df["Player"].str.lower().isin(added["Player"].str.lower())]
+    added = added.reindex(columns=base_df.columns)
+    if "**" in added.columns:
+        added["**"] = added["Form"]
+    id_col = base_df.columns[0]  # the unnamed index column of the scraped csv
+    if id_col not in ("Player", "$", "Form", "TP.", "MP", "Pos", "team", "**"):
+        first_id = int(pd.to_numeric(base_df[id_col], errors="coerce").max() or 0) + 1000
+        added[id_col] = range(first_id, first_id + len(added))
+    return pd.concat([base, added], ignore_index=True)
+
+full_players_df = merge_added_players(base_players_df)
 
 # Update Deni Avdija's form to 40 (temporary override)
-if "Jalen Duren" in full_players_df["Player"].values:
-    full_players_df.loc[full_players_df["Player"] == "Jalen Duren", "Form"] = 40
-    print("✅ Updated Jalen Duren form to 40 in full_players_df")
+# if "Jalen Duren" in full_players_df["Player"].values:
+#     full_players_df.loc[full_players_df["Player"] == "Jalen Duren", "Form"] = 40
+#     print("✅ Updated Jalen Duren form to 40 in full_players_df")
 
 # Add Deni Avdija manually (not in dataset)
 # deni_avdija_row = pd.DataFrame([{
@@ -154,6 +182,114 @@ def convert_floats(obj):
         return float(obj)  # ✅ Convert NumPy float to Python float
     return obj
 
+MP_REF_MINUTES = 32  # typical minutes per game; turns the TP/MP rate into a per-game-scale number
+
+def apply_tp_blend(players_df, tp_weight):
+    """Blend Form with TP/MP: Form = (1-w)*Form + w*(TP/MP)*MP_REF_MINUTES.
+    TP/MP is fantasy points per minute played (season totals). Players with no usable MP keep
+    their plain Form. The original Form is kept in FormOrig for display."""
+    tp_weight = min(max(float(tp_weight or 0), 0.0), 1.0)
+    players_df = players_df.copy()
+    players_df["FormOrig"] = players_df["Form"]
+    if tp_weight > 0 and "MP" in players_df.columns:
+        tp = pd.to_numeric(players_df["TP."], errors="coerce")
+        mp = pd.to_numeric(players_df["MP"], errors="coerce")
+        tp_rate = (tp / mp.where(mp >= 100)) * MP_REF_MINUTES  # NaN where MP missing/too small
+        tp_rate = tp_rate.fillna(players_df["Form"].astype(float))
+        players_df["Form"] = (1 - tp_weight) * players_df["Form"].astype(float) + tp_weight * tp_rate
+    players_df["Form"] = players_df["Form"].astype(float).round(2)
+    return players_df
+
+def to_records(df):
+    """DataFrame -> list of dicts with NaN turned into None (valid JSON)."""
+    return df.astype(object).where(df.notna(), None).to_dict(orient="records")
+
+def apply_exclusions(players_df, excluded_players, excluded_teams):
+    """Drop excluded players / NBA teams from the player pool."""
+    if excluded_players:
+        players_df = players_df[~players_df["Player"].isin(excluded_players)]
+    if excluded_teams:
+        players_df = players_df[~players_df["team"].isin(excluded_teams)]
+    return players_df.reset_index(drop=True)
+
+@app.route("/get_teams", methods=["GET"])
+def get_teams():
+    """NBA team abbreviations present in the player data."""
+    return jsonify(sorted(full_players_df["team"].dropna().unique().tolist()))
+
+def _clean_number(value, name, minimum=0.0, required=True):
+    if value is None or str(value).strip() == "":
+        if required:
+            raise ValueError(f"{name} is required.")
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number.")
+    if number != number or number in (float("inf"), float("-inf")):
+        raise ValueError(f"{name} must be a number.")
+    if number < minimum:
+        raise ValueError(f"{name} can't be below {minimum:g}.")
+    return number
+
+@app.route("/add_player", methods=["POST"])
+def add_player():
+    """Add (or replace) a player in the pool. Used by every calculation from the next request on."""
+    global full_players_df, added_players_df
+    data = request.get_json() or {}
+    try:
+        name = " ".join(str(data.get("Player", "")).split())
+        if not name:
+            raise ValueError("Player name is required.")
+        price = _clean_number(data.get("$"), "$ (price)", minimum=0.1)
+        form = _clean_number(data.get("Form"), "Form")
+        tp = _clean_number(data.get("TP."), "TP.")
+        mp = _clean_number(data.get("MP"), "MP", required=False)
+        pos = str(data.get("Pos", "")).strip().lower()
+        if pos not in ("front", "back"):
+            raise ValueError("Pos must be front or back.")
+        team = str(data.get("team", "")).strip().upper()
+        known_teams = set(data_load.TEAM_ABBR.values()) | set(base_players_df["team"].dropna().unique())
+        if team not in known_teams:
+            raise ValueError(f"Team must be a 3-letter abbreviation: {', '.join(sorted(known_teams))}.")
+    except ValueError as e:
+        return jsonify({"error": f"⚠️ {e}"}), 400
+
+    with players_lock:
+        scraped_names = set(base_players_df["Player"].str.lower())
+        if name.lower() in scraped_names:
+            return jsonify({"error": f"⚠️ {name} is already in the pool from the scrape - the scraped data is used for him."}), 400
+        original = str(data.get("original", "") or "").strip().lower()
+        previous = added_players_df["Player"].str.lower()
+        replaced = bool(original) or name.lower() in set(previous)
+        row = {"Player": name, "$": price, "Form": form, "TP.": tp, "MP": mp, "Pos": pos, "team": team}
+        kept = added_players_df[~previous.isin({original, name.lower()})]
+        added_players_df = pd.concat([kept, pd.DataFrame([row])], ignore_index=True)
+        added_players_df.to_csv(ADDED_PLAYERS_CSV, index=False)
+        full_players_df = merge_added_players(base_players_df)
+
+    verb = "updated in" if replaced else "added to"
+    print(f"➕ {name} {verb} the pool: {row}")
+    return jsonify({"message": f"✅ {name} {verb} the pool.", "replaced": replaced})
+
+@app.route("/added_players", methods=["GET"])
+def list_added_players():
+    scraped_names = set(base_players_df["Player"].str.lower())
+    records = to_records(added_players_df)
+    for r in records:
+        r["in_scrape"] = r["Player"].lower() in scraped_names  # the scraped version is used instead
+    return jsonify(records)
+
+@app.route("/remove_added_player", methods=["POST"])
+def remove_added_player():
+    global full_players_df, added_players_df
+    name = (request.get_json() or {}).get("Player", "")
+    with players_lock:
+        added_players_df = added_players_df[added_players_df["Player"].str.lower() != str(name).lower()]
+        added_players_df.to_csv(ADDED_PLAYERS_CSV, index=False)
+        full_players_df = merge_added_players(base_players_df)
+    return jsonify({"message": f"✅ {name} removed from your added players."})
+
 @app.route("/set_week", methods=["POST"])
 def set_week():
     data = request.get_json()
@@ -197,7 +333,10 @@ def compute_result():
     user_team_data = session.get("user_team")
     extra_salary = float(session.get("extra_salary", 0))
     if "user_team" in session and session.get("updated_players_df") is not None:
-        updated_players_data = pd.DataFrame(session["updated_players_df"])
+        # the session copy was taken when the team was saved: re-apply hand-added players
+        snapshot = pd.DataFrame(session["updated_players_df"])
+        snapshot = snapshot[snapshot["Player"].isin(full_players_df["Player"])]  # drop players removed since
+        updated_players_data = merge_added_players(snapshot)
     else:
         updated_players_data = full_players_df.copy()  # Use fresh dataset if no user team exists
     if not "user_team" in session:
@@ -209,35 +348,82 @@ def compute_result():
 
     response_data = {}
 
+    # A user team is optional (best team / bi-weekly team work without one)
     user_team = pd.DataFrame(user_team_data)
-    user_team = user_team[["Player", "$", "Form", "TP.", "Pos", "team"]]
+    if not user_team.empty:
+        user_team = user_team[["Player", "$", "Form", "TP.", "Pos", "team"]]
     updated_players_df = pd.DataFrame(updated_players_data)
     updated_players_df = updated_players_df[["Player", "$", "Form", "TP.", "Pos","team"]]
 
+    excluded_players = data.get("excluded_players", []) or []
+    excluded_teams = data.get("excluded_teams", []) or []
+    tp_weight = data.get("tp_weight", 0)
+
     if option == "best_team":
         # ✅ Allow running best team even if no team was entered
-        best_team_finder = BestTeamFinder(pd.DataFrame(updated_players_data), salary_cap)
+        pool = apply_exclusions(pd.DataFrame(updated_players_data), excluded_players, excluded_teams)
+        pool = apply_tp_blend(pool, tp_weight)
+        best_team_finder = BestTeamFinder(pool, salary_cap)
         best_team = best_team_finder.find_best_team()
 
         if best_team is None or best_team.empty:
             return jsonify({"error": "⚠️ No valid team found."})
 
         response_data = {
-            "best_team": best_team.to_dict(orient="records"),
-            "total_form": best_team["Form"].sum().round(1),
-            "total_price": best_team["$"].sum().round(1)
+            "best_team": to_records(best_team),
+            "total_form": round(float(best_team["Form"].sum()), 1),
+            "total_price": round(float(best_team["$"].sum()), 1)
         }
         return jsonify(response_data)
     
     # NEW: Added handler for bi-weekly team finder
     elif option == "best_biweekly_team":
-        try:
-            biweekly_schedule_df = pd.read_csv(BIWEEKLY_SCHEDULE_CSV)
-        except FileNotFoundError:
-            return jsonify({"error": f"⚠️ Bi-weekly schedule file not found at {BIWEEKLY_SCHEDULE_CSV}"})
+        # Build a 14-day schedule (week1 = days 1-7, week2 = days 8-14) from the scraped schedule
+        schedule_week1 = session.get("schedule_week1")
+        schedule_week2 = session.get("schedule_week2")
+        weeks_used = [session.get("selected_gw1"), session.get("selected_gw2")]
+        if schedule_week1 is None or schedule_week2 is None:
+            schedules = app.config["SCHEDULE_DATA"]
+            available_weeks = sorted(schedules.keys(), key=lambda x: int(x))
+            if len(available_weeks) < 2:
+                return jsonify({"error": "⚠️ Need at least 2 weeks of schedule data."})
+            weeks_used = available_weeks[:2]
+            schedule_week1 = schedules[weeks_used[0]]
+            schedule_week2 = schedules[weeks_used[1]]
 
-        best_team_finder = BestTeamFinder(full_players_df.copy(), salary_cap)
-        top_teams = best_team_finder.find_best_biweekly_team(biweekly_schedule_df, top_n=5)
+        excluded_days = {int(d) for d in (data.get("excluded_days", []) or [])}
+        day_schedule = {}
+        for offset, week_sched in ((0, schedule_week1), (7, schedule_week2)):
+            for day, teams in week_sched.items():
+                day_num = int(day) + offset
+                if day_num not in excluded_days:
+                    day_schedule[day_num] = teams
+
+        included_players = data.get("included_players", []) or []
+        all_players = full_players_df.copy()
+        pool = apply_exclusions(all_players, excluded_players, excluded_teams)
+        # Forced players always stay in the pool, even if their team/name was excluded
+        missing_forced = all_players[all_players["Player"].isin(included_players) & ~all_players["Player"].isin(pool["Player"])]
+        pool = pd.concat([pool, missing_forced], ignore_index=True)
+        pool = apply_tp_blend(pool, tp_weight)
+
+        # Validate the forced players before optimizing
+        forced = pool[pool["Player"].isin(included_players)]
+        problems = []
+        if len(forced) > 10:
+            problems.append("more than 10 players")
+        if (forced["Pos"].str.lower() == "front").sum() > 5 or (forced["Pos"].str.lower() == "back").sum() > 5:
+            problems.append("more than 5 front court or 5 back court players")
+        if forced["team"].value_counts().max() > 2 if not forced.empty else False:
+            problems.append("more than 2 players from the same NBA team")
+        if forced["$"].sum() > salary_cap:
+            problems.append("their combined price is above the max salary")
+        if problems:
+            return jsonify({"error": "⚠️ The players you chose to include can't fit in one team: " + "; ".join(problems) + "."})
+
+        best_team_finder = BestTeamFinder(pool, salary_cap)
+        top_teams = best_team_finder.find_best_biweekly_team(top_n=5, day_schedule=day_schedule,
+                                                             included_players=included_players)
 
         if not top_teams:
             return jsonify({"error": "⚠️ Could not generate any bi-weekly teams."})
@@ -247,10 +433,11 @@ def compute_result():
         for item in top_teams:
             team_df = item['team']
             response_data["top_teams"].append({
-                "score": round(item['score'], 2),
-                "team": team_df.to_dict(orient="records"),
-                "total_price": team_df["$"].sum().round(1)
+                "score": round(float(item['score']), 2),
+                "team": to_records(team_df),
+                "total_price": round(float(team_df["$"].sum()), 1)
             })
+        response_data["weeks_used"] = weeks_used
         return jsonify(response_data)
 
     elif option == "best_substitutions":
@@ -319,9 +506,9 @@ def compute_result():
                 schedule_week1,
                 schedule_week2
             )
-            # Get week weights from request (default 75/25)
-            w1 = float(data.get("week1_weight", 0.75))
-            w2 = float(data.get("week2_weight", 0.25))
+            # Get week weights from request (default 100/0 - only week1)
+            w1 = float(data.get("week1_weight", 1.0))
+            w2 = float(data.get("week2_weight", 0.0))
             
             results_dict = optimizer_ps.find_best_weekly_substitutions_any_day(
                 extra_salary=extra_salary,
@@ -390,9 +577,9 @@ def compute_result():
                 week_after_schedule
             )
             
-            # Get weights
-            w1 = float(data.get("week1_weight", 0.8))
-            w2 = float(data.get("week2_weight", 0.2))
+            # Get weights (default 100/0 - only week1)
+            w1 = float(data.get("week1_weight", 1.0))
+            w2 = float(data.get("week2_weight", 0.0))
             
             results_dict = optimizer_ps.find_best_late_week_substitutions(
                 partial_week_schedule=partial_week_schedule,

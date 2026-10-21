@@ -8,4 +8,4 @@ lxml
 waitress
 numba
 selenium
-beautifulsoup4
+beautifulsoup4scipy

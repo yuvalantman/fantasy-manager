@@ -163,8 +163,7 @@ class BestTeamFinder:
             'back': team_df[team_df['Pos'] == 'back']
         }
 
-        for day in range(2, 16):
-            playing_teams_today = playing_teams_dict.get(day, [])
+        for day, playing_teams_today in playing_teams_dict.items():
             if not playing_teams_today:
                 continue
 
@@ -184,11 +183,120 @@ class BestTeamFinder:
             
         return total_score
 
-    def find_best_biweekly_team(self, schedule_df, top_n=5, candidate_pool_size=500):
+    def _find_best_biweekly_teams_milp(self, day_schedule, top_n=5, included_players=(), min_diff=2):
         """
-        Finds top N teams by generating a large pool of candidates and evaluating their
-        true bi-weekly score.
+        Exact optimisation of the *true* bi-weekly score with a MILP (scipy/HiGHS).
+
+        x[i] = 1 if player i is on the team. y[i,d] = share of day d that player i is in the
+        daily lineup (best 5 playing players, max 3 per position). Maximise sum(form * y).
+        Constraints: 5 front + 5 back, budget, max 2 per NBA team, forced players.
+        With x fixed the daily lineup problem is totally unimodular, so y can stay continuous.
+        Further teams come from "no-good" cuts: each new team differs by >= min_diff players.
         """
+        from scipy.optimize import milp, LinearConstraint, Bounds
+        from scipy.sparse import lil_matrix
+
+        pool = self.players_df.reset_index(drop=True)
+        n = len(pool)
+        form = pool["Form"].astype(float).to_numpy()
+        price = pool["$"].astype(float).to_numpy()
+        is_front = (pool["Pos"] == "front").to_numpy()
+        teams = pool["team"].tolist()
+        names = pool["Player"].tolist()
+
+        # y variables only for (player, day) pairs where the player's team plays
+        pairs = []  # (player index, day)
+        for day, playing in day_schedule.items():
+            playing = set(playing)
+            for i in range(n):
+                if teams[i] in playing:
+                    pairs.append((i, day))
+        m = len(pairs)
+        nvars = n + m
+
+        c = np.zeros(nvars)
+        for k, (i, _) in enumerate(pairs):
+            c[n + k] = -form[i]  # milp minimises
+
+        rows, lbs, ubs = [], [], []
+        def add_row(coefs, lb, ub):
+            rows.append(coefs); lbs.append(lb); ubs.append(ub)
+
+        # y[i,d] <= x[i]
+        for k, (i, _) in enumerate(pairs):
+            add_row({n + k: 1.0, i: -1.0}, -np.inf, 0.0)
+        # daily lineup: <=3 front, <=3 back, <=5 total
+        by_day = {}
+        for k, (i, d) in enumerate(pairs):
+            by_day.setdefault(d, []).append((k, i))
+        for d, items in by_day.items():
+            add_row({n + k: 1.0 for k, _ in items}, -np.inf, 5.0)
+            add_row({n + k: 1.0 for k, i in items if is_front[i]}, -np.inf, 3.0)
+            add_row({n + k: 1.0 for k, i in items if not is_front[i]}, -np.inf, 3.0)
+        # roster shape and budget
+        add_row({i: 1.0 for i in range(n) if is_front[i]}, 5.0, 5.0)
+        add_row({i: 1.0 for i in range(n) if not is_front[i]}, 5.0, 5.0)
+        add_row({i: price[i] for i in range(n)}, -np.inf, self.max_price + 1e-6)
+        # max 2 players per NBA team
+        by_team = {}
+        for i, t in enumerate(teams):
+            by_team.setdefault(t, []).append(i)
+        for t, idxs in by_team.items():
+            if len(idxs) > 2:
+                add_row({i: 1.0 for i in idxs}, -np.inf, 2.0)
+
+        lower = np.zeros(nvars)
+        upper = np.ones(nvars)
+        forced = [i for i, nm in enumerate(names) if nm in set(included_players)]
+        for i in forced:
+            lower[i] = 1.0
+
+        integrality = np.zeros(nvars)
+        integrality[:n] = 1
+
+        results = []
+        for _ in range(top_n):
+            A = lil_matrix((len(rows), nvars))
+            for r, coefs in enumerate(rows):
+                for col, val in coefs.items():
+                    A[r, col] = val
+            res = milp(c, constraints=LinearConstraint(A.tocsr(), lbs, ubs), integrality=integrality,
+                       bounds=Bounds(lower, upper), options={"time_limit": 60})
+            if res.x is None or res.status not in (0, 1):
+                break
+            chosen = [i for i in range(n) if res.x[i] > 0.5]
+            if len(chosen) != 10:
+                break
+            team_df = pool.iloc[chosen].reset_index(drop=True)
+            results.append({
+                'score': float(-res.fun),
+                'team': team_df,
+                'total_price': float(team_df["$"].sum())
+            })
+            # next team must differ from this one by at least min_diff players
+            add_row({i: 1.0 for i in chosen}, -np.inf, 10.0 - min_diff)
+        return results
+
+    def find_best_biweekly_team(self, schedule_df=None, top_n=5, candidate_pool_size=500, day_schedule=None,
+                                included_players=()):
+        """
+        Finds top N teams by their true bi-weekly score.
+
+        With a day_schedule it solves the problem exactly (MILP). The older approach (below) only
+        optimised the plain sum of Form for all 10 players and re-ranked near-identical candidates,
+        which produced "stars at one position, scrubs at the other" teams.
+        """
+        if day_schedule is not None:
+            try:
+                teams = self._find_best_biweekly_teams_milp(day_schedule, top_n=top_n,
+                                                            included_players=included_players)
+                # report the score the same way as before (true daily-lineup score)
+                for t in teams:
+                    t['score'] = self._calculate_true_biweekly_score(t['team'], day_schedule)
+                return teams
+            except ImportError:
+                print("⚠️ scipy not available - falling back to the candidate-pool method")
+
         print(f"🚀 Generating a pool of up to {candidate_pool_size} candidate teams...")
         
         # === Step 1: Generate Candidate Teams ===
@@ -230,10 +338,14 @@ class BestTeamFinder:
         # === Step 2: Evaluate Each Candidate Team ===
         print(f"🔬 Evaluating {len(candidate_teams)} teams against the bi-weekly schedule...")
         
-        playing_teams_dict = {
-            day: schedule_df[schedule_df[str(day)] != "-"]["TeamAgg"].tolist()
-            for day in range(1, 15) if str(day) in schedule_df.columns
-        }
+        # day_schedule: {day_number: [team abbreviations playing]} (days to ignore are simply absent)
+        if day_schedule is not None:
+            playing_teams_dict = day_schedule
+        else:
+            playing_teams_dict = {
+                day: schedule_df[schedule_df[str(day)] != "-"]["TeamAgg"].tolist()
+                for day in range(1, 15) if str(day) in schedule_df.columns
+            }
 
         evaluated_teams = []
         for i, team_df in enumerate(candidate_teams):

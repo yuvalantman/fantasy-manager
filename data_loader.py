@@ -60,8 +60,8 @@ class data_loader:
         print("[INFO] Chrome driver initialized (headless).")
         return driver
     
-    def select_filters(self, driver, view_option):
-        print(f"[INFO] Selecting filters for view: {view_option}...")
+    def select_filters(self, driver, view_option, sort_option="Fantasy points per game"):
+        print(f"[INFO] Selecting filters for view: {view_option}, sort: {sort_option}...")
         try:
             WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.ID, "filter")))
             print("[DEBUG] View dropdown found.")
@@ -79,11 +79,17 @@ class data_loader:
         try:
             sort_dropdown = driver.find_element(By.ID, "sort")
             print("[DEBUG] Sort dropdown found.")
-            for option in sort_dropdown.find_elements(By.TAG_NAME, "option"):
-                if option.text == "Fantasy points per game (last 30)" :
-                    print(f"[DEBUG] Clicking sort option: {option.text}")
-                    option.click()
-                    break
+            sort_options = sort_dropdown.find_elements(By.TAG_NAME, "option")
+            # Exact (case-insensitive) match first, e.g. so "Fantasy points per game" doesn't
+            # pick "Fantasy points per game (last 30)"; fall back to "contains".
+            chosen = next((o for o in sort_options if o.text.strip().lower() == sort_option.lower()), None)
+            if chosen is None:
+                chosen = next((o for o in sort_options if sort_option.lower() in o.text.lower()), None)
+            if chosen is not None:
+                print(f"[DEBUG] Clicking sort option: {chosen.text}")
+                chosen.click()
+            else:
+                print(f"[ERROR] Sort option '{sort_option}' not found. Available: {[o.text for o in sort_options]}")
         except Exception as e:
             print(f"[ERROR] Could not select sort option: {e}")
 
@@ -99,10 +105,10 @@ class data_loader:
             try:
                 WebDriverWait(driver, 10).until(
                     #EC.presence_of_element_located((By.CLASS_NAME, "sc-ixGGxD hOstqZ"))
-                    EC.presence_of_element_located((By.CSS_SELECTOR, "#root > div.sc-fUEImY.bNKwGf > div > div.sc-ixGGxD.hOstqZ"))
+                    EC.presence_of_element_located((By.CSS_SELECTOR, "#root > div.sc-gtLWhw.fMeTXv > div > div.sc-ixGGxD.hOstqZ"))
                 )
                 #scroll_container = driver.find_element(By.CLASS_NAME, "sc-ixGGxD hOstqZ")
-                scroll_container = driver.find_element(By.CSS_SELECTOR, "#root > div.sc-fUEImY.bNKwGf > div > div.sc-ixGGxD.hOstqZ")
+                scroll_container = driver.find_element(By.CSS_SELECTOR, "#root > div.sc-gtLWhw.fMeTXv > div > div.sc-ixGGxD.hOstqZ")
                 soup = BeautifulSoup(scroll_container.get_attribute("outerHTML"), "html.parser")
                 rows = soup.find_all("tr")
                 if not rows:
@@ -129,7 +135,7 @@ class data_loader:
                 # Try XPath first (more reliable)
                 next_button = None
                 try:
-                    next_button = driver.find_element(By.XPATH, "//*[@id='root']/div[3]/div/div[4]/button[3]")
+                    next_button = driver.find_element(By.XPATH, "//*[@id=\"root\"]/div[4]/div/div[4]/button[3]")
                     span = next_button.find_element(By.TAG_NAME, "span")
                     if span.text.strip().lower() != "next":
                         next_button = None
@@ -169,7 +175,7 @@ class data_loader:
     def get_headers(self, driver):
         print("[INFO] Extracting table headers...")
         try:
-            header_container = driver.find_element(By.CSS_SELECTOR, "#root > div.sc-fUEImY.bNKwGf > div > div.sc-ixGGxD.hOstqZ > table > thead")
+            header_container = driver.find_element(By.CSS_SELECTOR, "#root > div.sc-gtLWhw.fMeTXv > div > div.sc-ixGGxD.hOstqZ > table > thead")
             soup = BeautifulSoup(header_container.get_attribute("outerHTML"), "html.parser")
             headers = ["" if i == 0 else cell.get_text(strip=True) for i, cell in enumerate(soup.find_all("th"))]
             print(f"[DEBUG] Headers found: {headers}")
@@ -178,7 +184,7 @@ class data_loader:
             print(f"[ERROR] Failed to extract headers: {e}")
             return []
 
-    def get_table_for_view(self, view_label):
+    def get_table_for_view(self, view_label, sort_option="Fantasy points per game"):
         print(f"[INFO] Getting table for view: {view_label}")
         driver = self.setup_driver()
         try:
@@ -190,7 +196,7 @@ class data_loader:
             return pd.DataFrame()
 
         time.sleep(3)
-        self.select_filters(driver, view_label)
+        self.select_filters(driver, view_label, sort_option)
         headers = self.get_headers(driver)
         data = self.scrape_table(driver)
         df = pd.DataFrame(data, columns=headers)
@@ -216,17 +222,29 @@ class data_loader:
         backcourt = self.get_table_for_view("Back Court")
 
         best = pd.concat([frontcourt, backcourt])
-        best_filter = best[["Player", "$", "Form", "TP.", "Pos"]].copy()
+
+        # Second pass: same tables sorted by minutes played. The "**" column then holds minutes (MP).
+        front_min = self.get_table_for_view("Front Court", "Minutes played")
+        back_min = self.get_table_for_view("Back Court", "Minutes played")
+        minutes = pd.concat([front_min, back_min])[["Player", "$", "**"]].rename(columns={"**": "MP"})
+        minutes = minutes.drop_duplicates(subset=["Player", "$"])
+        # Player cells still contain the team suffix, so Player + $ matches rows across both tables
+        best = best.merge(minutes, on=["Player", "$"], how="left")
+        best_filter = best[["Player", "$", "Form", "TP.", "**", "MP", "Pos"]].copy()
         #best_filter = best[["Player", "$", "TP.", "Pos", "**"]].copy()
         best_filter.insert(0, "", range(1, 1 + len(best_filter)))  # index column with no header
         best_filter["team"] = best_filter["Player"].str[-3:]
         best_filter["Player"] = best_filter["Player"].str[:-3].str.strip()
         best_filter["Form"] = pd.to_numeric(best_filter["Form"], errors="coerce")
-        #best_filter["Form"] = pd.to_numeric(best_filter["**"], errors="coerce")
-        best_filter = best_filter[best_filter["Form"] >= 20]
+        best_filter["Form"] = pd.to_numeric(best_filter["**"], errors="coerce")
+        # Early season: Form (**) is mostly 0/empty, so cut off by total points instead of Form
+        best_filter["TP."] = pd.to_numeric(best_filter["TP."].astype(str).str.replace(",", ""), errors="coerce")
+        best_filter["MP"] = pd.to_numeric(best_filter["MP"].astype(str).str.replace(",", ""), errors="coerce")
+        best_filter = best_filter[best_filter["TP."] > 500 | best_filter["Form"] > 15].copy()
+        best_filter["Form"] = best_filter["Form"].fillna(0)
         best_filter = best_filter.sort_values(by="Form", ascending=False).reset_index(drop=True)
         #best_filter.to_csv(r'C:\Users\yuval\notebooks\fantasy_manager\data\top_update_players.csv', index=False)
-        best_filter.to_csv(r'C:\Users\yuval\notebooks\fantasy_manager\data\top_update_players_2026.csv', index=False)
+        best_filter.to_csv(r'C:\Users\yuval\notebooks\fantasy_manager\data\top_update_players_2027.csv', index=False)
         print("[INFO] Saved filtered team data to CSV.")
         
         # Update timestamp file
@@ -314,7 +332,7 @@ class data_loader:
 
     def scrape_teams_for_day(self, driver):
         team_elements = driver.find_elements(
-            By.CLASS_NAME, "sc-iMPxVN.djvtNi"
+            By.CLASS_NAME, "sc-dSfWjt.fgWLuO"
         )
 
         teams = []
@@ -426,6 +444,6 @@ class data_loader:
         schedule = pd.DataFrame(array.squeeze())
         schedule["TeamAgg"] = ['ATL','BOS','BKN','CHA','CHI','CLE','DAL','DEN','DET','GSW','HOU','IND','LAC','LAL','MEM','MIA','MIL','MIN','NOP','NYK','OKC','ORL','PHI','PHX','POR','SAC','SAS','TOR','UTA','WAS']
         schedule.columns = schedule.columns.astype(str)
-        schedule.to_csv(r'C:\Users\yuval\notebooks\fantasy_manager\data\GWSchedule26_2.csv')
+        schedule.to_csv(r'C:\Users\yuval\notebooks\fantasy_manager\data\GWSchedule27_1.csv')
 
 

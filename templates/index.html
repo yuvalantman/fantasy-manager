@@ -13,11 +13,15 @@
             generatePlayerInputs();
             setupMenuNavigation();
             loadAvailableWeeks();  // Load available weeks on page load
+            buildExcludeWidgets();
+            updateIncludedDisplay();
+            loadAddedPlayers();
+            fillTeamDatalist();
             // auto-fill player inputs for debugging
             if(location.hostname === "localhost" || location.hostname === "127.0.0.1"){
                 const debugTeam = [
-                    { name: "Kawhi Leonard", salary: 15 },
-                    { name: "Cade Cunningham", salary: 17.6 },
+                    { name: "Paolo Banchero", salary: 15.2 },
+                    { name: "Jalen Brunson", salary: 15 },
                     { name: "Kyle Filipowski", salary: 8.6 },
                     { name: "Will Riley", salary: 4.9 },
                     { name: "Nikola Jokic", salary: 22.6 },
@@ -39,7 +43,7 @@
                 });
 
                 // Optional: auto-fill extra salary too
-                document.getElementById("extra_salary").value = 4.8;
+                document.getElementById("extra_salary").value = 0;
             }
         });
 
@@ -235,6 +239,144 @@
             }
         }
 
+        // ===== Exclude players / NBA teams widget (Best Team + Bi-Weekly) =====
+        const excludeState = { best: { players: [], teams: [] }, bi: { players: [], teams: [] } };
+        let allNbaTeams = [];
+
+        async function buildExcludeWidgets() {
+            try {
+                allNbaTeams = await (await fetch("/get_teams")).json();
+            } catch (e) { allNbaTeams = []; }
+            renderExcludeWidget("best_team_exclude_widget", "best");
+            renderExcludeWidget("biweekly_exclude_widget", "bi");
+            buildBiweeklyDaysGrid();
+        }
+
+        function renderExcludeWidget(containerId, key) {
+            const c = document.getElementById(containerId);
+            if (!c) return;
+            c.innerHTML = `
+                <div style="margin: 12px 0;">
+                    <strong>Exclude players (don't consider them):</strong>
+                    <div style="position: relative; display: inline-block; margin-left: 8px;">
+                        <input type="text" id="excl_input_${key}" placeholder="Search player..." autocomplete="off"
+                               oninput="autocompleteExcluded('${key}', this)">
+                        <div id="excl_dropdown_${key}" class="autocomplete-list"
+                             style="display:none; position:absolute; background:white; border:1px solid #ccc; z-index:500; max-height:200px; overflow-y:auto; min-width:200px;"></div>
+                    </div>
+                    <div id="excl_players_${key}" style="margin-top: 6px;"></div>
+                </div>
+                <div style="margin: 12px 0;">
+                    <strong>Exclude NBA teams (all their players):</strong>
+                    <div id="excl_teams_${key}" style="display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px;">
+                        ${allNbaTeams.map(t => `
+                            <label style="cursor:pointer;"><input type="checkbox" value="${t}" onchange="toggleExcludedTeam('${key}', '${t}', this.checked)"> ${t}</label>
+                        `).join("")}
+                    </div>
+                </div>`;
+            updateExcludedPlayersDisplay(key);
+        }
+
+        async function autocompleteExcluded(key, input) {
+            const query = input.value.trim().toLowerCase();
+            const dropdown = document.getElementById(`excl_dropdown_${key}`);
+            if (query.length < 2) { dropdown.style.display = "none"; return; }
+            const players = (await (await fetch(`/autocomplete?query=${encodeURIComponent(query)}`)).json())
+                .filter(p => !excludeState[key].players.includes(p));
+            dropdown.innerHTML = "";
+            dropdown.style.display = "block";
+            players.forEach(player => {
+                const option = document.createElement("div");
+                option.className = "autocomplete-item";
+                option.innerText = player;
+                option.onclick = function () {
+                    excludeState[key].players.push(player);
+                    input.value = "";
+                    dropdown.style.display = "none";
+                    updateExcludedPlayersDisplay(key);
+                };
+                dropdown.appendChild(option);
+            });
+        }
+
+        // ----- Players that must be in the bi-weekly team -----
+        let includedBiPlayers = [];
+
+        async function autocompleteIncluded(input) {
+            const query = input.value.trim().toLowerCase();
+            const dropdown = document.getElementById("incl_dropdown_bi");
+            if (query.length < 2) { dropdown.style.display = "none"; return; }
+            const players = (await (await fetch(`/autocomplete?query=${encodeURIComponent(query)}`)).json())
+                .filter(p => !includedBiPlayers.includes(p));
+            dropdown.innerHTML = "";
+            dropdown.style.display = "block";
+            players.forEach(player => {
+                const option = document.createElement("div");
+                option.className = "autocomplete-item";
+                option.innerText = player;
+                option.onclick = function () {
+                    includedBiPlayers.push(player);
+                    input.value = "";
+                    dropdown.style.display = "none";
+                    updateIncludedDisplay();
+                };
+                dropdown.appendChild(option);
+            });
+        }
+
+        function removeIncludedPlayer(index) {
+            includedBiPlayers.splice(index, 1);
+            updateIncludedDisplay();
+        }
+
+        function updateIncludedDisplay() {
+            const el = document.getElementById("incl_players_bi");
+            if (!el) return;
+            el.innerHTML = includedBiPlayers.length === 0
+                ? "<span style='color:#999; font-size:0.9em;'>No players forced into the team</span>"
+                : includedBiPlayers.map((p, i) => `<span onclick="removeIncludedPlayer(${i})" title="Click to remove"
+                      style="background:#cce8cc; padding:5px 10px; border-radius:3px; display:inline-block; margin:3px; cursor:pointer;">${p} ✕</span>`).join("");
+        }
+
+        function removeExcludedPlayer(key, index) {
+            excludeState[key].players.splice(index, 1);
+            updateExcludedPlayersDisplay(key);
+        }
+
+        function updateExcludedPlayersDisplay(key) {
+            const el = document.getElementById(`excl_players_${key}`);
+            if (!el) return;
+            const list = excludeState[key].players;
+            el.innerHTML = list.length === 0
+                ? "<span style='color:#999; font-size:0.9em;'>No players excluded</span>"
+                : list.map((p, i) => `<span onclick="removeExcludedPlayer('${key}', ${i})" title="Click to remove"
+                      style="background:#ffcccc; padding:5px 10px; border-radius:3px; display:inline-block; margin:3px; cursor:pointer;">${p} ✕</span>`).join("");
+        }
+
+        function toggleExcludedTeam(key, team, checked) {
+            const teams = excludeState[key].teams;
+            const i = teams.indexOf(team);
+            if (checked && i === -1) teams.push(team);
+            if (!checked && i !== -1) teams.splice(i, 1);
+        }
+
+        function buildBiweeklyDaysGrid() {
+            const grid = document.getElementById("biweekly_days_grid");
+            if (!grid) return;
+            let html = "";
+            [["Week 1", 0], ["Week 2", 7]].forEach(([label, offset]) => {
+                html += `<span>${label}:</span>`;
+                for (let d = 1; d <= 7; d++) {
+                    html += `<label style="cursor:pointer;"><input type="checkbox" class="biweekly-skip-day" value="${offset + d}"> D${d}</label>`;
+                }
+            });
+            grid.innerHTML = html;
+        }
+
+        function getBiweeklyExcludedDays() {
+            return Array.from(document.querySelectorAll(".biweekly-skip-day:checked")).map(cb => parseInt(cb.value));
+        }
+
         async function fetchBestTeam() {
             const spinner = document.getElementById("loading_spinner_best_team");
             spinner.style.display = "block"; // Show spinner
@@ -243,7 +385,9 @@
             let response = await fetch("/compute_result", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ option: "best_team", salary_cap: salaryCap })
+                body: JSON.stringify({ option: "best_team", salary_cap: salaryCap,
+                    excluded_players: excludeState.best.players, excluded_teams: excludeState.best.teams,
+                    tp_weight: parseFloat(document.getElementById("tp_weight_best").value) || 0 })
             });
 
             let data = await response.json();
@@ -258,8 +402,8 @@
             let resultDiv = document.getElementById("best_team_results");
             resultDiv.innerHTML = `
                 <h4>🏆 Best Team</h4>
-                ${data.best_team.map(player => `<p>${player.Player} - ${player.team} ($${player.$}) (Form: ${player.Form})</p>`).join("")}
-                <p><strong>Total Form:</strong> ${data.total_form}</p>
+                ${data.best_team.map(player => `<p>${player.Player} - ${player.team} ($${player.$}) (Score: ${player.Form} | Form: ${player.FormOrig} | TP: ${player["TP."]} | MP: ${player.MP})</p>`).join("")}
+                <p><strong>Total Score:</strong> ${data.total_form}</p>
                 <p><strong>Total Price:</strong> $${data.total_price}</p>
             `;
         }
@@ -273,7 +417,15 @@
             let response = await fetch("/compute_result", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ option: "best_biweekly_team" })
+                body: JSON.stringify({
+                    option: "best_biweekly_team",
+                    salary_cap: parseFloat(document.getElementById("biweekly_salary_cap").value) || 100,
+                    excluded_days: getBiweeklyExcludedDays(),
+                    included_players: includedBiPlayers,
+                    excluded_players: excludeState.bi.players,
+                    excluded_teams: excludeState.bi.teams,
+                    tp_weight: parseFloat(document.getElementById("tp_weight_bi").value) || 0
+                })
             });
 
             let data = await response.json();
@@ -284,15 +436,172 @@
                 return;
             }
             
+            if (data.weeks_used && data.weeks_used[0] != null) {
+                document.getElementById("biweekly_weeks_info").innerText = `Using GW${data.weeks_used[0]} and GW${data.weeks_used[1]}.`;
+            }
+            lastBiweeklyTeams = data.top_teams;
             data.top_teams.forEach((result, index) => {
                 resultsDiv.innerHTML += `
                     <div class="team-result-box">
                         <h4>🏆 Option ${index + 1} (Est. Score: ${result.score})</h4>
-                        ${result.team.map(p => `<p>${p.Player} - ${p.team} ($${p.$})</p>`).join('')}
+                        ${result.team.map(p => `<p>${p.Player} - ${p.team} ($${p.$}) (Score: ${p.Form} | Form: ${p.FormOrig} | TP: ${p["TP."]} | MP: ${p.MP})</p>`).join('')}
                         <p><strong>Total Price:</strong> $${result.total_price}</p>
+                        <button onclick="useBiweeklyTeam(${index})">Use this team</button>
                     </div>
                 `;
             });
+        }
+
+        // ===== Add Player to the pool =====
+        let addedPlayersCache = [];
+        let expandedAddedPlayers = new Set();
+
+        function escapeHtml(text) {
+            return String(text).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        }
+
+        async function loadAddedPlayers() {
+            const list = document.getElementById("ap_added_list");
+            if (!list) return;
+            try {
+                addedPlayersCache = await (await fetch("/added_players")).json();
+            } catch (e) { list.innerText = "Could not load the list."; return; }
+            if (addedPlayersCache.length === 0) {
+                list.innerHTML = "<span style='color:#999;'>None yet</span>";
+                return;
+            }
+            list.innerHTML = addedPlayersCache.map((p, i) => {
+                const open = expandedAddedPlayers.has(p.Player);
+                const field = (key, label, value, type, step) => `
+                    <label for="ed_${i}_${key}">${label}</label>
+                    <input type="${type}" id="ed_${i}_${key}" value="${escapeHtml(value ?? "")}" ${step ? `step="${step}"` : ""}>`;
+                return `
+                <div style="border: 1px solid #ccd; border-radius: 6px; margin: 6px 0; background: white;">
+                    <div onclick="toggleAddedPlayer(${i})" style="padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between;">
+                        <span><strong>${escapeHtml(p.Player)}</strong> - ${p.team} (${p.Pos}) $${p["$"]} | Form ${p.Form} | TP ${p["TP."]} | MP ${p.MP ?? "-"}
+                            ${p.in_scrape ? '<em style="color:#b36b00;"> - now in the scrape, scraped data is used</em>' : ""}</span>
+                        <span>${open ? "▲" : "▼ edit"}</span>
+                    </div>
+                    <div style="display: ${open ? "block" : "none"}; padding: 8px 12px 12px; border-top: 1px solid #eef;">
+                        <div style="display: grid; grid-template-columns: max-content 200px; gap: 8px 12px; align-items: center;">
+                            ${field("name", "Player", p.Player, "text")}
+                            ${field("price", "$ (price)", p["$"], "number", "0.1")}
+                            ${field("form", "Form", p.Form, "number", "0.1")}
+                            ${field("tp", "TP.", p["TP."], "number", "1")}
+                            ${field("mp", "MP", p.MP, "number", "1")}
+                            <label for="ed_${i}_pos">Pos</label>
+                            <select id="ed_${i}_pos">
+                                <option value="front" ${p.Pos === "front" ? "selected" : ""}>front</option>
+                                <option value="back" ${p.Pos === "back" ? "selected" : ""}>back</option>
+                            </select>
+                            ${field("team", "Team", p.team, "text")}
+                        </div>
+                        <div style="margin-top: 10px;">
+                            <button onclick="saveAddedPlayer(${i})">Save changes</button>
+                            <button onclick="removeAddedPlayer(${i})" style="margin-left: 8px;">Remove</button>
+                        </div>
+                        <p id="ed_${i}_msg" style="font-weight: 600; margin: 8px 0 0;"></p>
+                    </div>
+                </div>`;
+            }).join("");
+        }
+
+        function toggleAddedPlayer(index) {
+            const player = addedPlayersCache[index];
+            if (!player) return;
+            if (expandedAddedPlayers.has(player.Player)) expandedAddedPlayers.delete(player.Player);
+            else expandedAddedPlayers.add(player.Player);
+            loadAddedPlayers();
+        }
+
+        async function saveAddedPlayer(index) {
+            const player = addedPlayersCache[index];
+            const msg = document.getElementById(`ed_${index}_msg`);
+            const value = key => document.getElementById(`ed_${index}_${key}`).value;
+            const response = await fetch("/add_player", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    original: player.Player,
+                    "Player": value("name"), "$": value("price"), "Form": value("form"), "TP.": value("tp"),
+                    "MP": value("mp"), "Pos": value("pos"), "team": value("team")
+                })
+            });
+            const data = await response.json();
+            if (!response.ok || data.error) {
+                msg.style.color = "red";
+                msg.innerText = data.error || "Could not save.";
+                return;
+            }
+            expandedAddedPlayers.delete(player.Player);
+            await loadAddedPlayers();
+            alert(data.message);
+        }
+
+        async function addPlayerToPool() {
+            const msg = document.getElementById("ap_message");
+            const body = {
+                "Player": document.getElementById("ap_player").value,
+                "$": document.getElementById("ap_price").value,
+                "Form": document.getElementById("ap_form").value,
+                "TP.": document.getElementById("ap_tp").value,
+                "MP": document.getElementById("ap_mp").value,
+                "Pos": document.getElementById("ap_pos").value,
+                "team": document.getElementById("ap_team").value
+            };
+            const response = await fetch("/add_player", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body)
+            });
+            const data = await response.json();
+            if (!response.ok || data.error) {
+                msg.style.color = "red";
+                msg.innerText = data.error || "Could not add the player.";
+                return;
+            }
+            msg.style.color = "green";
+            msg.innerText = data.message;
+            alert(data.message);
+            ["ap_player", "ap_price", "ap_form", "ap_tp", "ap_mp", "ap_team"].forEach(id => document.getElementById(id).value = "");
+            loadAddedPlayers();
+        }
+
+        async function removeAddedPlayer(index) {
+            const player = addedPlayersCache[index];
+            if (!player) return;
+            expandedAddedPlayers.delete(player.Player);
+            await fetch("/remove_added_player", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ Player: player.Player })
+            });
+            loadAddedPlayers();
+        }
+
+        async function fillTeamDatalist() {
+            const datalist = document.getElementById("ap_team_list");
+            if (!datalist) return;
+            try {
+                const teams = await (await fetch("/get_teams")).json();
+                datalist.innerHTML = teams.map(t => `<option value="${t}">`).join("");
+            } catch (e) {}
+        }
+
+        let lastBiweeklyTeams = [];
+
+        // Write the chosen bi-weekly team into the 10 "your team" inputs (replaces what was there)
+        function useBiweeklyTeam(index) {
+            const team = lastBiweeklyTeams[index] && lastBiweeklyTeams[index].team;
+            if (!team) return;
+            const playerInputs = document.querySelectorAll(".player-input");
+            const salaryInputs = document.querySelectorAll(".salary-input");
+            for (let i = 0; i < playerInputs.length; i++) {
+                playerInputs[i].value = team[i] ? team[i].Player : "";
+                salaryInputs[i].value = team[i] ? team[i]["$"] : "";
+            }
+            document.getElementById("team_inputs").scrollIntoView({ behavior: "smooth", block: "start" });
+            alert(`Option ${index + 1} was written into your team. Press "Save Team" to apply it.`);
         }
 
 
@@ -1581,6 +1890,7 @@
             <a href="#" class="menu-item" data-section="substitutions_section">Best Substitutions</a>
             <a href="#" class="menu-item" data-section="wildcard_section">Wildcard</a>
             <a href="#" class="menu-item" data-section="weekly_schedule_section">Weekly Schedule</a>
+            <a href="#" class="menu-item" data-section="add_player_section">Add Player</a>
         </nav>
         <div id="loading_spinner"></div>
 
@@ -1589,6 +1899,9 @@
             <h2>Find Best Team</h2>
             <label for="salary_cap">Enter Salary Cap:</label>
             <input type="number" id="salary_cap" name="salary_cap" min="50" max="150" value="100">
+            <label for="tp_weight_best" title="0 = Form only, 1 = TP/MP only (fantasy points per minute x 32 min)">TP/MP weight (0-1):</label>
+            <input type="number" id="tp_weight_best" min="0" max="1" step="0.1" value="0.3" style="width: 70px;">
+            <div id="best_team_exclude_widget"></div>
             <button onclick="fetchBestTeam()">Get Best Team</button>
             <div id="loading_spinner_best_team" style="display:none"></div>
             <div id="best_team_results"></div>
@@ -1597,6 +1910,26 @@
         <div id="biweekly_section" class="section" style="display: none;">
             <h2>Find Best Bi-Weekly Team</h2>
             <p>Finds team options that are optimized for a 2-week schedule.</p>
+            <p id="biweekly_weeks_info" style="font-size: 0.9em; color: #666;">Uses the weeks chosen in "Confirm Week Selection" (otherwise the first two available weeks).</p>
+            <label for="biweekly_salary_cap">Max Salary:</label>
+            <input type="number" id="biweekly_salary_cap" min="50" max="150" step="0.1" value="100">
+            <div style="margin: 12px 0;">
+                <strong>Days NOT to consider (check to skip):</strong>
+                <div id="biweekly_days_grid" style="display: grid; grid-template-columns: auto repeat(7, auto); gap: 4px 12px; margin-top: 6px; align-items: center;"></div>
+            </div>
+            <label for="tp_weight_bi" title="0 = Form only, 1 = TP/MP only (fantasy points per minute x 32 min)" style="margin-left: 15px;">TP/MP weight (0-1):</label>
+            <input type="number" id="tp_weight_bi" min="0" max="1" step="0.1" value="0.3" style="width: 70px;">
+            <div style="margin: 12px 0;">
+                <strong>Include players (must be in the team):</strong>
+                <div style="position: relative; display: inline-block; margin-left: 8px;">
+                    <input type="text" id="incl_input_bi" placeholder="Search player..." autocomplete="off"
+                           oninput="autocompleteIncluded(this)">
+                    <div id="incl_dropdown_bi" class="autocomplete-list"
+                         style="display:none; position:absolute; background:white; border:1px solid #ccc; z-index:500; max-height:200px; overflow-y:auto; min-width:200px;"></div>
+                </div>
+                <div id="incl_players_bi" style="margin-top: 6px;"></div>
+            </div>
+            <div id="biweekly_exclude_widget"></div>
             <button onclick="fetchBiWeeklyBestTeams()">Get Bi-Weekly Teams</button>
             <div id="loading_spinner_biweekly" style="display:none"></div>
             <div id="biweekly_results" class="results-grid"></div>
@@ -1847,6 +2180,38 @@
             </div>
         </div>
         
+        <!-- Add Player Section -->
+        <div id="add_player_section" class="section" style="display: none;">
+            <h2>Add Player to the Pool</h2>
+            <p>The player is used in every feature (best team, bi-weekly, substitutions, wildcard) right after you add him.
+               Players already in the scraped data can't be added - the scraped version is always the one used.</p>
+            <div style="display: grid; grid-template-columns: max-content 220px; gap: 10px 12px; align-items: center; max-width: 480px;">
+                <label for="ap_player">Player</label>
+                <input type="text" id="ap_player" placeholder="Full name" autocomplete="off">
+                <label for="ap_price">$ (price)</label>
+                <input type="number" id="ap_price" step="0.1" min="0.1" placeholder="e.g. 8.5">
+                <label for="ap_form">Form</label>
+                <input type="number" id="ap_form" step="0.1" min="0" placeholder="fantasy points per game">
+                <label for="ap_tp">TP.</label>
+                <input type="number" id="ap_tp" step="1" min="0" placeholder="total points">
+                <label for="ap_mp">MP</label>
+                <input type="number" id="ap_mp" step="1" min="0" placeholder="minutes played (optional)">
+                <label for="ap_pos">Pos</label>
+                <select id="ap_pos">
+                    <option value="front">front</option>
+                    <option value="back">back</option>
+                </select>
+                <label for="ap_team">Team</label>
+                <input type="text" id="ap_team" maxlength="3" list="ap_team_list" placeholder="3-letter, e.g. DEN"
+                       style="text-transform: uppercase;" autocomplete="off">
+                <datalist id="ap_team_list"></datalist>
+            </div>
+            <button onclick="addPlayerToPool()" style="margin-top: 15px;">Add to pool</button>
+            <p id="ap_message" style="font-weight: 600; margin-top: 12px;"></p>
+            <h3>Players you added</h3>
+            <div id="ap_added_list"></div>
+        </div>
+
         <!-- Weekly Schedule Section -->
         <div id="weekly_schedule_section" class="section" style="display: none;">
             <h2>Weekly Schedule</h2>

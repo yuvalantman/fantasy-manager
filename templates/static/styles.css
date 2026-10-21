@@ -148,6 +148,19 @@ nav a.active {
     transition: border-color 0.3s, box-shadow 0.3s;
 }
 
+/* The global input rule below paints a white inset shadow over everything, which hides checkboxes */
+input[type="checkbox"] {
+    -webkit-box-shadow: none !important;
+    box-shadow: none !important;
+    border: none !important;
+    width: 16px;
+    height: 16px;
+    margin: 0 4px 0 0;
+    vertical-align: middle;
+    cursor: pointer;
+    accent-color: #7c4dff;
+}
+
 input,
 input:-webkit-autofill {
     background-color: white !important;
