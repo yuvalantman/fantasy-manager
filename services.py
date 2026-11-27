@@ -112,13 +112,15 @@ class FantasyService:
     """Holds the (shared) player pool + schedule and implements every endpoint."""
 
     def __init__(self, base_players_df, added_players_df=None, last_season_df=None, schedule_weeks=None,
-                 persist_added=None, log=print):
+                 persist_added=None, log=print, reduced_search=False):
         self.base_players_df = base_players_df
         self.added_players_df = (added_players_df if added_players_df is not None
                                  else pd.DataFrame(columns=ADDED_COLUMNS))
         self.schedule = schedule_weeks or {}
         self.persist_added = persist_added      # callable(df) or None (demo: nothing is written to disk)
         self.log = log
+        # Browser/offline demo: narrower (faster) search for the two slowest optimizers
+        self.reduced_search = reduced_search
         self.lock = threading.Lock()
         self.last_season_rates = {}
         if last_season_df is not None and "MP" in last_season_df.columns:
@@ -447,7 +449,8 @@ class FantasyService:
                 must_trade_players=must_trade, w1=w1, w2=w2, allow_domination_prune=True, shortlist_k=60)
         elif sub_type == "biweekly":
             best = optimizer.find_best_Biweekly_substitutions(extra_salary, top_n, untradable_players=untradable,
-                                                              must_trade_players=must_trade, sub_day=sub_day)
+                                                              must_trade_players=must_trade, sub_day=sub_day,
+                                                              week1_candidates=2 if self.reduced_search else None)
         else:
             return _err("⚠️ Invalid substitution type.")
 
@@ -491,6 +494,11 @@ class FantasyService:
         return {"top_substitutions": out}, 200
 
     # ---- wildcard ----------------------------------------------------------------------------
+    def _wildcard_effort(self):
+        if self.reduced_search:
+            return {"num_perturbations": 10, "num_exclusion_runs": 6, "local_search_top_k": 10}
+        return {}
+
     def compute_wildcard(self, session, data):
         gc.collect()
         budget = float(data.get("budget", 100))
@@ -535,7 +543,7 @@ class FantasyService:
                                           user_team_df=user_team_df)
             results = optimizer.find_best_wildcard_teams(budget=budget, top_n=top_n, must_include=must_include,
                                                          must_exclude=must_exclude, injured=injured,
-                                                         w1=w1, w2=w2, w3=w3)
+                                                         w1=w1, w2=w2, w3=w3, **self._wildcard_effort())
             self.log(f"✅ Wildcard optimization completed in {time.time() - start_t:.2f}s")
             if not results:
                 return _err("⚠️ No valid teams found with the given constraints.")

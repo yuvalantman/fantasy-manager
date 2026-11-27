@@ -1126,7 +1126,10 @@ class WildcardOptimizer:
         w2: float = 0.3,
         w3: float = 0.2,
         candidate_pool_size: int = 500,
-        processes: int = None
+        processes: int = None,
+        num_perturbations: int = 60,
+        num_exclusion_runs: int = 40,
+        local_search_top_k: int = 100
     ) -> List[Dict]:
         """
         Find the best wildcard team options.
@@ -1190,8 +1193,8 @@ class WildcardOptimizer:
         candidate_teams = self._generate_candidate_teams(
             fronts, backs, all_players, must_include, budget,
             w1=w1, w2=w2, w3=w3,
-            num_perturbations=60,  # Increased from 30
-            num_exclusion_runs=40,  # Increased from 20
+            num_perturbations=num_perturbations,
+            num_exclusion_runs=num_exclusion_runs,
             perturbation_strength=1.0  # Increased from 0.7
         )
         
@@ -1205,7 +1208,7 @@ class WildcardOptimizer:
         candidate_teams = self._local_search_batch(
             candidate_teams, all_players, budget, w1, w2, w3, 
             must_include=must_include,
-            top_k=min(100, len(candidate_teams))  # Local search on top 100
+            top_k=min(local_search_top_k, len(candidate_teams))  # Local search on the top candidates
         )
         
         print(f"   After local search: {len(candidate_teams)} unique teams")

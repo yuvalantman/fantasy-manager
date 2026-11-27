@@ -871,7 +871,7 @@ class FantasyOptimizer:
 
     
 
-    def find_best_Biweekly_substitutions(self, extra_salary=0, top_n=5, untradable_players=None, must_trade_players=None, sub_day=None):
+    def find_best_Biweekly_substitutions(self, extra_salary=0, top_n=5, untradable_players=None, must_trade_players=None, sub_day=None, week1_candidates=None):
         """
         Find best bi-weekly plan:
             - 0–2 subs before Week 1 (using first schedule)
@@ -903,7 +903,7 @@ class FantasyOptimizer:
         max_total_salary = start_salary + extra_salary
 
         # --- 1. Week 1 candidates (use weekly function with a slightly larger N) ---
-        week1_candidates_n = max(top_n * 4, top_n + 10)
+        week1_candidates_n = max(top_n * 4, top_n + 10) if week1_candidates is None else max(1, int(week1_candidates))
         week1_swaps = self.find_best_weekly_substitutions(
             extra_salary=extra_salary, top_n=week1_candidates_n,
             untradable_players=untradable_players,
@@ -940,7 +940,7 @@ class FantasyOptimizer:
             )
 
             if week2_swaps:
-                for n in range(0,4):
+                for n in range(0, min(4, len(week2_swaps))):
                     week2_best = week2_swaps[n]
                     week2_new_form, week2_current_form, week2_salary, out2, in2, team2_records, week2_sched = week2_best
                     total_biweekly_form = week1_new_form + week2_new_form

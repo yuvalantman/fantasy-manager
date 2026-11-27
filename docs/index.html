@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Fantasy Manager</title>
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="static/logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="static/css/app.css">
+  <script>
+    window.DEMO_MODE = false;
+    try { var t = localStorage.getItem("fm-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+</head>
+<body>
+
+<div id="boot" class="boot" role="status" aria-live="polite">
+  <div class="boot-card">
+    <span class="spinner"></span>
+    <h2>Fantasy Manager · Live demo</h2>
+    <p id="boot_text">Starting…</p>
+    <div class="loader on" style="border:0;background:none;padding:0"><div style="flex:1"><div class="bar"></div></div></div>
+    <p class="small muted">The real Python optimizers run entirely in your browser on frozen sample data. First load takes ~10–30 s, later visits are cached. Nothing is uploaded.</p>
+  </div>
+</div>
+
+<div class="shell">
+
+  <!-- ===== top bar ===== -->
+  <header class="topbar">
+    <div class="brand">
+      <img src="static/logo.png" alt="">
+      <span class="t">Fantasy Manager</span>
+      
+      <span class="demo-badge" id="demo_badge_js" hidden data-tip="Runs fully in your browser on frozen sample data. Nothing is uploaded.">LIVE DEMO</span>
+    </div>
+    <div class="spacer"></div>
+    <div class="top-group" role="group" aria-label="Gameweeks">
+      <label for="current_week">Current GW</label>
+      <select id="current_week" style="width:auto"></select>
+      <label for="next_week">Next GW</label>
+      <select id="next_week" style="width:auto"></select>
+      <button class="btn sm" id="apply_weeks" data-tip="Sets the two gameweeks used by Bi-Weekly, Substitutions and the Weekly Schedule">Apply</button>
+    </div>
+    <details class="pop" id="blend_pop">
+      <summary class="btn sm" data-tip="How much each player's score trusts this season's Form vs last season's rate"><span data-icon="sliders"></span> Score blend <b id="blend_label" class="num">70/30</b></summary>
+      <div class="pop-body">
+        <h4>Player score weights</h4>
+        <p class="small muted" style="margin:4px 0 10px">Used by every feature. Weights are normalised, so 0.7 / 0.3 and 7 / 3 are the same. Players without last-season data use Form only.</p>
+        <div class="grid-2">
+          <div class="field"><label for="w_form">This season's Form</label><input type="number" id="w_form" min="0" step="0.1" value="0.7"></div>
+          <div class="field"><label for="w_last" data-tip="Last season's total points ÷ minutes played × 32">Last season TP/MP×32 <span class="help" aria-hidden="true">?</span></label><input type="number" id="w_last" min="0" step="0.1" value="0.3"></div>
+        </div>
+        <div class="split" aria-hidden="true"><span id="split_a" style="width:70%"></span><span id="split_b" style="width:30%"></span></div>
+        <p class="small muted" id="score_weights_msg" role="status"></p>
+      </div>
+    </details>
+    <button class="btn sm" id="theme_btn" aria-label="Toggle dark mode" data-tip="Toggle light / dark"><span data-icon="moon"></span></button>
+  </header>
+
+  <!-- ===== navigation ===== -->
+  <aside class="sidebar">
+    <h6>Tools</h6>
+    <nav class="nav" role="tablist" aria-label="Sections">
+      <button role="tab" data-section="best_team_section" aria-selected="true"><span data-icon="trophy"></span> Best Team</button>
+      <button role="tab" data-section="biweekly_section" aria-selected="false"><span data-icon="calendar"></span> Bi-Weekly Team</button>
+      <button role="tab" data-section="substitutions_section" aria-selected="false"><span data-icon="swap"></span> Substitutions</button>
+      <button role="tab" data-section="wildcard_section" aria-selected="false"><span data-icon="cards"></span> Wildcard</button>
+      <button role="tab" data-section="weekly_schedule_section" aria-selected="false"><span data-icon="table"></span> Weekly Schedule</button>
+      <button role="tab" data-section="add_player_section" aria-selected="false"><span data-icon="plus"></span> Add Player</button>
+    </nav>
+    <p class="hint">Tip: enter and save your team on the right to unlock Substitutions and Weekly Schedule.</p>
+  </aside>
+
+  <!-- ===== main ===== -->
+  <main id="main">
+
+    <!-- Best team -->
+    <section id="best_team_section" class="section" role="tabpanel">
+      <div class="page-head"><div><h2>Best Team</h2><p>The highest-scoring 5 front + 5 back court team under your salary cap.</p></div></div>
+      <div class="workspace">
+        <div class="card settings stack">
+          <div class="field"><label for="salary_cap">Salary cap</label><input type="number" id="salary_cap" min="50" max="150" value="100" step="0.1"></div>
+          <div class="field"><span class="label">Exclude players <span class="help" data-tip="These players are never picked">?</span></span><div id="best_excl_players"></div></div>
+          <div class="field"><span class="label">Exclude NBA teams <span class="help" data-tip="All players of a ticked team are ignored">?</span></span><div class="team-checks" id="best_excl_teams"></div></div>
+          <button class="btn primary wide" id="btn_best_team"><span data-icon="trophy"></span> Get Best Team</button>
+          <div class="loader" id="loading_spinner_best_team"></div>
+        </div>
+        <div class="results" id="best_team_results"></div>
+      </div>
+    </section>
+
+    <!-- Bi-weekly -->
+    <section id="biweekly_section" class="section" role="tabpanel" hidden>
+      <div class="page-head"><div><h2>Bi-Weekly Best Team</h2><p>Team options optimised for a two-week schedule.</p><p class="small" id="biweekly_weeks_info">Uses the gameweeks chosen in the top bar (otherwise the first two available).</p></div></div>
+      <div class="workspace">
+        <div class="card settings stack">
+          <div class="field"><label for="biweekly_salary_cap">Max salary</label><input type="number" id="biweekly_salary_cap" min="50" max="150" step="0.1" value="100"></div>
+          <div class="field"><span class="label">Days NOT to consider <span class="help" data-tip="Tick days you want ignored when scoring the two weeks">?</span></span><div class="day-grid" id="biweekly_days_grid"></div></div>
+          <div class="field"><span class="label">Include players <span class="help" data-tip="These players are forced into every option">?</span></span><div id="bi_incl_players"></div></div>
+          <div class="field"><span class="label">Exclude players</span><div id="bi_excl_players"></div></div>
+          <div class="field"><span class="label">Exclude NBA teams</span><div class="team-checks" id="bi_excl_teams"></div></div>
+          <button class="btn primary wide" id="btn_biweekly"><span data-icon="calendar"></span> Get Bi-Weekly Teams</button>
+          <div class="loader" id="loading_spinner_biweekly"></div>
+        </div>
+        <div class="results" id="biweekly_results"></div>
+      </div>
+    </section>
+
+    <!-- Substitutions -->
+    <section id="substitutions_section" class="section" role="tabpanel" hidden>
+      <div class="page-head"><div><h2>Best Substitutions</h2><p>Finds the best trades for your saved team. Some modes can take up to 30 seconds.</p></div></div>
+      <div class="workspace">
+        <div class="card settings stack">
+          <div class="field"><label for="sub_type">Mode</label>
+            <select id="sub_type">
+              <option value="weekly">Weekly</option>
+              <option value="weekly_anyday">Weekly (any-day subs)</option>
+              <option value="late_week_sub">Late-week sub</option>
+              <option value="biweekly">Bi-Weekly</option>
+            </select></div>
+          <div id="late_week_options" class="option late" hidden>
+            <div class="label"><span data-icon="moon"></span> Late-week settings</div>
+            <p class="small">You are near the end of the current week with subs left: finds the best subs for the remaining days plus next week. Score = 0.8 × (partial + next week) + 0.2 × week after.</p>
+            <div class="grid-2">
+              <div class="field"><label for="late_week_day">Current day</label><select id="late_week_day"><option value="5">Friday (5)</option><option value="6">Saturday (6)</option><option value="7" selected>Sunday (7)</option></select></div>
+              <div class="field"><label for="subs_remaining">Subs left</label><select id="subs_remaining"><option value="1">1</option><option value="2" selected>2</option></select></div>
+            </div>
+          </div>
+          <div class="option"><div class="label"><span data-icon="lock"></span> Untradable players</div><p class="small muted">Players you want to keep. They are never replaced.</p>
+            <div class="chips" id="untradable_chips"></div><button class="btn sm" id="btn_untradable" style="margin-top:8px">Choose players…</button></div>
+          <div class="option"><div class="label"><span data-icon="alert"></span> Must-trade players</div><p class="small muted">1–2 players that MUST be traded out.</p>
+            <div class="chips" id="musttrade_chips"></div><button class="btn sm" id="btn_musttrade" style="margin-top:8px">Choose players…</button></div>
+          <div class="option"><div class="label"><span data-icon="heart"></span> Injured pool players</div><p class="small muted">Injured players are not considered as targets.</p><div id="sub_injured"></div></div>
+          <div class="grid-2">
+            <div class="field"><label for="sub_day" data-tip="Form before this day uses your old team, after it the new team">Substitution day <span class="help" aria-hidden="true">?</span></label>
+              <select id="sub_day"><option value="">No preference (Day 1)</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="7">Sunday</option></select></div>
+            <div class="field"><label for="top_n">Options to show</label><input type="number" id="top_n" min="1" max="10" value="5"></div>
+          </div>
+          <button class="btn primary wide" id="btn_subs"><span data-icon="swap"></span> Get Best Substitutions</button>
+          <div class="loader" id="loading_spinner_subs"></div>
+        </div>
+        <div class="results" id="subs_results"></div>
+      </div>
+    </section>
+
+    <!-- Wildcard -->
+    <section id="wildcard_section" class="section" role="tabpanel" hidden>
+      <div class="page-head"><div><h2>Wildcard</h2><p>Build the optimal 10-player team from scratch using a weighted 3-week form score.</p></div></div>
+      <div class="workspace">
+        <div class="card settings stack">
+          <div class="option"><div class="label"><span data-icon="calendar"></span> Three weeks</div><p class="small muted" id="wildcard_available_weeks_info"></p>
+            <div class="grid-3">
+              <div class="field"><label for="wildcard_week1">Week 1</label><select id="wildcard_week1"></select></div>
+              <div class="field"><label for="wildcard_week2">Week 2</label><select id="wildcard_week2"></select></div>
+              <div class="field"><label for="wildcard_week3">Week 3</label><select id="wildcard_week3"></select></div>
+            </div></div>
+          <div class="option"><div class="label"><span data-icon="wallet"></span> Budget</div><p class="small muted">Total budget for the new team.</p>
+            <div class="row"><input type="number" id="wildcard_budget" value="100" step="0.1" min="50" max="200" style="width:110px"><button class="btn sm" id="btn_calc_budget" data-tip="Sum of your saved/entered team salaries + extra salary">Calculate from my team</button></div></div>
+          <div class="option"><div class="label">Week weights <span class="help" data-tip="Normalised automatically">?</span></div>
+            <div class="grid-3">
+              <div class="field"><label for="wildcard_w1">Week 1</label><input type="number" id="wildcard_w1" value="0.5" step="0.1" min="0" max="1"></div>
+              <div class="field"><label for="wildcard_w2">Week 2</label><input type="number" id="wildcard_w2" value="0.3" step="0.1" min="0" max="1"></div>
+              <div class="field"><label for="wildcard_w3">Week 3</label><input type="number" id="wildcard_w3" value="0.2" step="0.1" min="0" max="1"></div>
+            </div></div>
+          <div class="field"><span class="label">Must include</span><div id="wc_include"></div></div>
+          <div class="field"><span class="label">Must exclude</span><div id="wc_exclude"></div></div>
+          <div class="field"><span class="label"><span data-icon="heart"></span> Injured</span><div id="wc_injured"></div></div>
+          <div class="field"><label for="wildcard_top_n">Options to show</label><input type="number" id="wildcard_top_n" value="5" min="1" max="10"></div>
+          <button class="btn primary wide" id="btn_wildcard"><span data-icon="spark"></span> Find Best Wildcard Teams</button>
+          <div class="loader" id="loading_spinner_wildcard"></div>
+        </div>
+        <div class="results" id="wildcard_results"></div>
+      </div>
+    </section>
+
+    <!-- Weekly schedule -->
+    <section id="weekly_schedule_section" class="section" role="tabpanel" hidden>
+      <div class="page-head"><div><h2>Weekly Schedule</h2><p>Who plays when, and the daily total of your saved team.</p></div>
+        <button class="btn primary" id="btn_schedule"><span data-icon="table"></span> Show weekly schedule</button></div>
+      <div class="loader" id="loading_spinner_schedule"></div>
+      <div class="results" id="weekly_schedule_results"></div>
+    </section>
+
+    <!-- Add player -->
+    <section id="add_player_section" class="section" role="tabpanel" hidden>
+      <div class="page-head"><div><h2>Add Player to the Pool</h2><p>An added player is used by every feature right away. Players already in the scraped data can't be added: the scraped version always wins.</p></div></div>
+      <div class="workspace">
+        <div class="card settings">
+          <div class="stack">
+            <div class="field"><label for="ap_player">Player</label><input type="text" id="ap_player" placeholder="Full name" autocomplete="off"></div>
+            <div class="grid-2">
+              <div class="field"><label for="ap_price">$ (price)</label><input type="number" id="ap_price" step="0.1" min="0.1" placeholder="8.5"></div>
+              <div class="field"><label for="ap_form">Form</label><input type="number" id="ap_form" step="0.1" min="0" placeholder="points per game"></div>
+              <div class="field"><label for="ap_tp">TP.</label><input type="number" id="ap_tp" step="1" min="0" placeholder="last season total"></div>
+              <div class="field"><label for="ap_mp">MP</label><input type="number" id="ap_mp" step="1" min="0" placeholder="minutes (optional)"></div>
+              <div class="field"><label for="ap_pos">Position</label><select id="ap_pos"><option value="front">front</option><option value="back">back</option></select></div>
+              <div class="field"><label for="ap_team">Team</label><input type="text" id="ap_team" maxlength="3" list="ap_team_list" placeholder="DEN" style="text-transform:uppercase" autocomplete="off"><datalist id="ap_team_list"></datalist></div>
+            </div>
+            <button class="btn primary wide" id="btn_add_player"><span data-icon="plus"></span> Add to pool</button>
+            <p id="ap_message" role="status" style="font-weight:600"></p>
+          </div>
+        </div>
+        <div class="results"><div class="card"><h3>Players you added</h3><div id="ap_added_list"></div></div></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===== my team ===== -->
+  <aside class="team-panel" aria-label="My team">
+    <div class="card">
+      <h3><span data-icon="users"></span> My Team</h3>
+      <p class="small muted">10 players with the price you hold them at.</p>
+      <div class="team-rows" id="team_inputs"></div>
+      <div class="team-meta"><span>Team value <b id="team_value" class="num">$0.0</b></span><span class="muted">Players <b id="team_count" class="num">0</b>/10</span></div>
+      <div class="field" style="margin-bottom:12px"><label for="extra_salary" data-tip="Unused money in your wallet">Extra salary <span class="help" aria-hidden="true">?</span></label><input type="number" id="extra_salary" placeholder="0" step="0.1" value="0"></div>
+      <div class="row"><button class="btn solid" id="save_team" style="flex:1"><span data-icon="check"></span> Save Team</button>
+        <button class="btn ghost" id="btn_sample" data-tip="Fill in a ready-made example team">Sample</button>
+        <button class="btn ghost" id="btn_clear" data-tip="Clear all rows">Clear</button></div>
+      <p class="small" id="team_status" role="status" style="margin-top:10px"></p>
+    </div>
+  </aside>
+</div>
+
+<!-- shared dialog for untradable / must-trade selection -->
+<dialog id="pick_dialog" aria-labelledby="pick_title">
+  <div class="dlg-head"><h3 id="pick_title"></h3><p class="small muted" id="pick_hint"></p></div>
+  <div class="dlg-body" id="pick_body"></div>
+  <div class="dlg-foot"><span class="small muted" id="pick_count" style="margin-right:auto"></span><button class="btn" id="pick_cancel">Cancel</button><button class="btn primary" id="pick_ok">Confirm</button></div>
+</dialog>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script src="static/js/api.js"></script>
+<script src="static/js/ui.js"></script>
+<script src="js/pyodide-backend.js"></script>
+<script src="static/js/app.js"></script>
+</body>
+</html>

@@ -6,6 +6,32 @@ This document is written to explain what was built, why, and how, at both a syst
 
 ---
 
+## Try it
+
+**Live demo (nothing to install):** https://yuvalantman.github.io/fantasy-manager/
+
+It runs the *real* Python optimizers (pandas / numpy / scipy) inside your browser using [Pyodide](https://pyodide.org) on a frozen snapshot of the data. Nothing is uploaded, no server is involved. The first load downloads the Python runtime (~10-30 s), later visits are cached. Click **Sample** in the *My Team* panel, then **Save Team**, and every tool works.
+
+> To keep the browser demo responsive, the two slowest optimizers (*Wildcard* and *Bi-Weekly substitutions*) use a narrower search than the full app, so their top results can differ slightly from the full version.
+
+**Run the demo locally** (same frozen data, no scraping, no Chrome needed, never writes to `data/`):
+
+```bash
+pip install -r demo/requirements.txt
+python demo/run_demo.py          # opens http://localhost:5000
+```
+
+**Run the full app** (scrapes fresh data with Selenium, needs Chrome):
+
+```bash
+pip install -r requirements.txt
+python app.py
+```
+
+**Project layout:** `services.py` holds all the application logic and is shared by `app.py` (Flask) and the in-browser demo; `templates/` + `templates/static/` is the dashboard UI; `docs/` is the GitHub Pages build of the demo (regenerate with `python demo/build_docs.py`).
+
+---
+
 ## 1. The Problem Being Solved
 
 In this fantasy format:

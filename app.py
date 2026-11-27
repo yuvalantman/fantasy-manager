@@ -47,6 +47,7 @@ service = FantasyService(
     last_season_df=last_season_df,
     schedule_weeks=schedule_weeks,
     # In demo mode hand-added players only live in memory, so the repo's data is never modified
+    reduced_search=DEMO_MODE,   # demo: narrower search for the two slowest optimizers (see README)
     persist_added=None if DEMO_MODE else (lambda df: df.to_csv(ADDED_PLAYERS_CSV, index=False)),
 )
 
