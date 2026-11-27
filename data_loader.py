@@ -14,6 +14,11 @@ from selenium.webdriver.support import expected_conditions as EC
 from bs4 import BeautifulSoup
 import time
 
+SORT_OPTION = "Fantasy points per game (last 30)"        # the sort the "Form" column comes from
+LAST_SEASON_CSV = "data/last_season_players.csv"            # last season's table (TP./MP used for the blend)
+MIN_FORM = 15                                               # keep players with at least this Form...
+
+
 class data_loader:
 
     def __init__(self):
@@ -60,7 +65,7 @@ class data_loader:
         print("[INFO] Chrome driver initialized (headless).")
         return driver
     
-    def select_filters(self, driver, view_option, sort_option="Fantasy points per game"):
+    def select_filters(self, driver, view_option, sort_option=SORT_OPTION):
         print(f"[INFO] Selecting filters for view: {view_option}, sort: {sort_option}...")
         try:
             WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.ID, "filter")))
@@ -184,7 +189,7 @@ class data_loader:
             print(f"[ERROR] Failed to extract headers: {e}")
             return []
 
-    def get_table_for_view(self, view_label, sort_option="Fantasy points per game"):
+    def get_table_for_view(self, view_label, sort_option=SORT_OPTION):
         print(f"[INFO] Getting table for view: {view_label}")
         driver = self.setup_driver()
         try:
@@ -207,53 +212,46 @@ class data_loader:
 
     def load_teams(self):
         timestamp_file = "data/teams_scrape_timestamp.json"
-        
-        # Check if timestamp file exists and is less than 6 hours old
+
+        # Skip the scrape if the last one is under 6 hours old AND used the same sort as now
         if os.path.exists(timestamp_file):
             with open(timestamp_file, "r") as f:
                 timestamp_data = json.load(f)
             last_updated = datetime.fromisoformat(timestamp_data["last_updated"])
-            if datetime.now() - last_updated < timedelta(hours=6):
+            same_sort = timestamp_data.get("sort") == SORT_OPTION
+            if same_sort and datetime.now() - last_updated < timedelta(hours=6):
                 print("[INFO] Scrape was done less than 6 hours ago. Skipping scrape.")
                 return
-        
+
         print("[INFO] Loading teams data...")
         frontcourt = self.get_table_for_view("Front Court")
         backcourt = self.get_table_for_view("Back Court")
 
         best = pd.concat([frontcourt, backcourt])
-
-        # Second pass: same tables sorted by minutes played. The "**" column then holds minutes (MP).
-        front_min = self.get_table_for_view("Front Court", "Minutes played")
-        back_min = self.get_table_for_view("Back Court", "Minutes played")
-        minutes = pd.concat([front_min, back_min])[["Player", "$", "**"]].rename(columns={"**": "MP"})
-        minutes = minutes.drop_duplicates(subset=["Player", "$"])
-        # Player cells still contain the team suffix, so Player + $ matches rows across both tables
-        best = best.merge(minutes, on=["Player", "$"], how="left")
-        best_filter = best[["Player", "$", "Form", "TP.", "**", "MP", "Pos"]].copy()
-        #best_filter = best[["Player", "$", "TP.", "Pos", "**"]].copy()
+        best_filter = best[["Player", "$", "Form", "TP.", "Pos"]].copy()
         best_filter.insert(0, "", range(1, 1 + len(best_filter)))  # index column with no header
         best_filter["team"] = best_filter["Player"].str[-3:]
         best_filter["Player"] = best_filter["Player"].str[:-3].str.strip()
-        best_filter["Form"] = pd.to_numeric(best_filter["Form"], errors="coerce")
-        best_filter["Form"] = pd.to_numeric(best_filter["**"], errors="coerce")
-        # Early season: Form (**) is mostly 0/empty, so cut off by total points instead of Form
+        best_filter["Form"] = pd.to_numeric(best_filter["Form"], errors="coerce").fillna(0)
         best_filter["TP."] = pd.to_numeric(best_filter["TP."].astype(str).str.replace(",", ""), errors="coerce")
-        best_filter["MP"] = pd.to_numeric(best_filter["MP"].astype(str).str.replace(",", ""), errors="coerce")
-        best_filter = best_filter[best_filter["TP."] > 500 | best_filter["Form"] > 15].copy()
-        best_filter["Form"] = best_filter["Form"].fillna(0)
+
+        # Keep players in good form now, plus everyone from last season's table (their TP/MP still counts)
+        keep = best_filter["Form"] >= MIN_FORM
+        if os.path.exists(LAST_SEASON_CSV):
+            last_season_names = set(pd.read_csv(LAST_SEASON_CSV)["Player"])
+            keep |= best_filter["Player"].isin(last_season_names)
+        best_filter = best_filter[keep].copy()
         best_filter = best_filter.sort_values(by="Form", ascending=False).reset_index(drop=True)
-        #best_filter.to_csv(r'C:\Users\yuval\notebooks\fantasy_manager\data\top_update_players.csv', index=False)
         best_filter.to_csv(r'C:\Users\yuval\notebooks\fantasy_manager\data\top_update_players_2027.csv', index=False)
-        print("[INFO] Saved filtered team data to CSV.")
-        
+        print(f"[INFO] Saved {len(best_filter)} players to CSV.")
+
         # Update timestamp file
         os.makedirs(os.path.dirname(timestamp_file), exist_ok=True)
         with open(timestamp_file, "w") as f:
-            json.dump({"last_updated": datetime.now().isoformat()}, f)
+            json.dump({"last_updated": datetime.now().isoformat(), "sort": SORT_OPTION}, f)
         print("[INFO] Updated scrape timestamp.")
 
-    
+
     def setup_schedule_driver(self):
         driver = self.setup_driver()
         print("[INFO] Loading NBA Fantasy schedule page...")

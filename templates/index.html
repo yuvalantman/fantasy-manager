@@ -17,6 +17,7 @@
             updateIncludedDisplay();
             loadAddedPlayers();
             fillTeamDatalist();
+            loadScoreWeights();
             // auto-fill player inputs for debugging
             if(location.hostname === "localhost" || location.hostname === "127.0.0.1"){
                 const debugTeam = [
@@ -386,8 +387,7 @@
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ option: "best_team", salary_cap: salaryCap,
-                    excluded_players: excludeState.best.players, excluded_teams: excludeState.best.teams,
-                    tp_weight: parseFloat(document.getElementById("tp_weight_best").value) || 0 })
+                    excluded_players: excludeState.best.players, excluded_teams: excludeState.best.teams })
             });
 
             let data = await response.json();
@@ -402,7 +402,7 @@
             let resultDiv = document.getElementById("best_team_results");
             resultDiv.innerHTML = `
                 <h4>🏆 Best Team</h4>
-                ${data.best_team.map(player => `<p>${player.Player} - ${player.team} ($${player.$}) (Score: ${player.Form} | Form: ${player.FormOrig} | TP: ${player["TP."]} | MP: ${player.MP})</p>`).join("")}
+                ${data.best_team.map(player => `<p>${player.Player} - ${player.team} ($${player.$}) (Score: ${player.Form} | Form: ${player.FormOrig} | Last season: ${player.LastRate ?? "-"})</p>`).join("")}
                 <p><strong>Total Score:</strong> ${data.total_form}</p>
                 <p><strong>Total Price:</strong> $${data.total_price}</p>
             `;
@@ -423,8 +423,7 @@
                     excluded_days: getBiweeklyExcludedDays(),
                     included_players: includedBiPlayers,
                     excluded_players: excludeState.bi.players,
-                    excluded_teams: excludeState.bi.teams,
-                    tp_weight: parseFloat(document.getElementById("tp_weight_bi").value) || 0
+                    excluded_teams: excludeState.bi.teams
                 })
             });
 
@@ -444,12 +443,36 @@
                 resultsDiv.innerHTML += `
                     <div class="team-result-box">
                         <h4>🏆 Option ${index + 1} (Est. Score: ${result.score})</h4>
-                        ${result.team.map(p => `<p>${p.Player} - ${p.team} ($${p.$}) (Score: ${p.Form} | Form: ${p.FormOrig} | TP: ${p["TP."]} | MP: ${p.MP})</p>`).join('')}
+                        ${result.team.map(p => `<p>${p.Player} - ${p.team} ($${p.$}) (Score: ${p.Form} | Form: ${p.FormOrig} | Last season: ${p.LastRate ?? "-"})</p>`).join('')}
                         <p><strong>Total Price:</strong> $${result.total_price}</p>
                         <button onclick="useBiweeklyTeam(${index})">Use this team</button>
                     </div>
                 `;
             });
+        }
+
+        // ===== Score weights (this season's Form vs last season's TP/MP) =====
+        async function loadScoreWeights() {
+            try {
+                const w = await (await fetch("/score_weights")).json();
+                document.getElementById("w_form").value = w.w_form;
+                document.getElementById("w_last").value = w.w_last;
+            } catch (e) {}
+        }
+
+        async function saveScoreWeights() {
+            const msg = document.getElementById("score_weights_msg");
+            const response = await fetch("/set_score_weights", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    w_form: document.getElementById("w_form").value,
+                    w_last: document.getElementById("w_last").value
+                })
+            });
+            const data = await response.json();
+            msg.style.color = response.ok ? "green" : "red";
+            msg.innerText = data.message || data.error;
         }
 
         // ===== Add Player to the pool =====
@@ -1883,6 +1906,17 @@
             <button onclick="setWeek()">Confirm Week Selection</button>
         </div>
 
+        <!-- Score weights: used by every feature below -->
+        <div id="score_weights_bar" style="margin: 20px 0; padding: 12px 15px; border: 1px solid #b8c4e0; border-radius: 8px; background: #f3f6fd;">
+            <strong>Player score weights</strong> (used in all features):
+            <label for="w_form" style="margin-left: 12px;">This season's Form</label>
+            <input type="number" id="w_form" min="0" step="0.1" value="0.7" style="width: 70px;" onchange="saveScoreWeights()">
+            <label for="w_last" style="margin-left: 12px;" title="Last season's total points / minutes played x 32 (taken from data/last_season_players.csv)">Last season's TP/MP&times;32</label>
+            <input type="number" id="w_last" min="0" step="0.1" value="0.3" style="width: 70px;" onchange="saveScoreWeights()">
+            <span id="score_weights_msg" style="margin-left: 12px; font-size: 0.9em;"></span>
+            <div style="font-size: 0.85em; color: #666; margin-top: 4px;">The weights are normalized, so 0.7 / 0.3 and 7 / 3 are the same. Players with no last-season data use their Form only.</div>
+        </div>
+
         <!-- Menu for different sections -->
         <nav>
             <a href="#" class="menu-item" data-section="best_team_section">Best Team</a>
@@ -1899,8 +1933,6 @@
             <h2>Find Best Team</h2>
             <label for="salary_cap">Enter Salary Cap:</label>
             <input type="number" id="salary_cap" name="salary_cap" min="50" max="150" value="100">
-            <label for="tp_weight_best" title="0 = Form only, 1 = TP/MP only (fantasy points per minute x 32 min)">TP/MP weight (0-1):</label>
-            <input type="number" id="tp_weight_best" min="0" max="1" step="0.1" value="0.3" style="width: 70px;">
             <div id="best_team_exclude_widget"></div>
             <button onclick="fetchBestTeam()">Get Best Team</button>
             <div id="loading_spinner_best_team" style="display:none"></div>
@@ -1917,8 +1949,6 @@
                 <strong>Days NOT to consider (check to skip):</strong>
                 <div id="biweekly_days_grid" style="display: grid; grid-template-columns: auto repeat(7, auto); gap: 4px 12px; margin-top: 6px; align-items: center;"></div>
             </div>
-            <label for="tp_weight_bi" title="0 = Form only, 1 = TP/MP only (fantasy points per minute x 32 min)" style="margin-left: 15px;">TP/MP weight (0-1):</label>
-            <input type="number" id="tp_weight_bi" min="0" max="1" step="0.1" value="0.3" style="width: 70px;">
             <div style="margin: 12px 0;">
                 <strong>Include players (must be in the team):</strong>
                 <div style="position: relative; display: inline-block; margin-left: 8px;">
@@ -2193,9 +2223,9 @@
                 <label for="ap_form">Form</label>
                 <input type="number" id="ap_form" step="0.1" min="0" placeholder="fantasy points per game">
                 <label for="ap_tp">TP.</label>
-                <input type="number" id="ap_tp" step="1" min="0" placeholder="total points">
+                <input type="number" id="ap_tp" step="1" min="0" placeholder="last season total points">
                 <label for="ap_mp">MP</label>
-                <input type="number" id="ap_mp" step="1" min="0" placeholder="minutes played (optional)">
+                <input type="number" id="ap_mp" step="1" min="0" placeholder="last season minutes (optional)">
                 <label for="ap_pos">Pos</label>
                 <select id="ap_pos">
                     <option value="front">front</option>

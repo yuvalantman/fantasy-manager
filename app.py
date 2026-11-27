@@ -182,23 +182,77 @@ def convert_floats(obj):
         return float(obj)  # ✅ Convert NumPy float to Python float
     return obj
 
-MP_REF_MINUTES = 32  # typical minutes per game; turns the TP/MP rate into a per-game-scale number
+LAST_SEASON_CSV = "data/last_season_players.csv"  # last season's table: TP. (total fantasy points) and MP (minutes)
+MP_REF_MINUTES = 32      # TP/MP is points per minute; x32 turns it into a per-game-scale number like Form
+DEFAULT_W_FORM = 0.7     # weight of this season's Form
+DEFAULT_W_LAST = 0.3     # weight of last season's TP/MP x 32
 
-def apply_tp_blend(players_df, tp_weight):
-    """Blend Form with TP/MP: Form = (1-w)*Form + w*(TP/MP)*MP_REF_MINUTES.
-    TP/MP is fantasy points per minute played (season totals). Players with no usable MP keep
-    their plain Form. The original Form is kept in FormOrig for display."""
-    tp_weight = min(max(float(tp_weight or 0), 0.0), 1.0)
-    players_df = players_df.copy()
-    players_df["FormOrig"] = players_df["Form"]
-    if tp_weight > 0 and "MP" in players_df.columns:
-        tp = pd.to_numeric(players_df["TP."], errors="coerce")
-        mp = pd.to_numeric(players_df["MP"], errors="coerce")
-        tp_rate = (tp / mp.where(mp >= 100)) * MP_REF_MINUTES  # NaN where MP missing/too small
-        tp_rate = tp_rate.fillna(players_df["Form"].astype(float))
-        players_df["Form"] = (1 - tp_weight) * players_df["Form"].astype(float) + tp_weight * tp_rate
-    players_df["Form"] = players_df["Form"].astype(float).round(2)
-    return players_df
+def _rate(tp, mp):
+    """Fantasy points per minute x 32, or NaN when minutes are missing / too few to trust."""
+    tp = pd.to_numeric(tp, errors="coerce")
+    mp = pd.to_numeric(mp, errors="coerce")
+    return (tp / mp.where(mp >= 100)) * MP_REF_MINUTES
+
+last_season_rates = {}
+if os.path.exists(LAST_SEASON_CSV):
+    _last = pd.read_csv(LAST_SEASON_CSV)
+    if "MP" in _last.columns:
+        last_season_rates = dict(zip(_last["Player"].str.lower(), _rate(_last["TP."], _last["MP"])))
+    print(f"📚 Loaded last season's TP/MP for {len(last_season_rates)} players")
+else:
+    print(f"⚠️ {LAST_SEASON_CSV} not found - scores will use this season's Form only")
+
+def get_score_weights():
+    """(weight of this season's Form, weight of last season's TP/MP) chosen by the user, normalized to sum 1."""
+    w_form = float(session.get("score_w_form", DEFAULT_W_FORM))
+    w_last = float(session.get("score_w_last", DEFAULT_W_LAST))
+    total = w_form + w_last
+    if total <= 0:
+        return 1.0, 0.0
+    return w_form / total, w_last / total
+
+def apply_score_blend(players_df, extras=False):
+    """Replace Form by the weighted score used by every calculation:
+         score = w_form * Form (this season) + w_last * (TP/MP x 32) (last season)
+    Players without last-season data keep their plain Form. Players added by hand use their own TP/MP.
+    With extras=True the original Form (FormOrig) and the last-season rate (LastRate) are kept for display."""
+    w_form, w_last = get_score_weights()
+    df = players_df.copy()
+    form = pd.to_numeric(df["Form"], errors="coerce").fillna(0).astype(float)
+    rates = dict(last_season_rates)
+    if not added_players_df.empty and "MP" in added_players_df.columns:
+        # hand-added players use their own TP/MP, unless the scrape has them (then the scraped pool + last-season file rule)
+        own = added_players_df[~added_players_df["Player"].str.lower().isin(set(base_players_df["Player"].str.lower()))]
+        rates.update(zip(own["Player"].str.lower(), _rate(own["TP."], own["MP"])))
+    rate = df["Player"].str.lower().map(rates).astype(float)
+    score = (w_form * form + w_last * rate).where(rate.notna(), form)
+    if extras:
+        df["FormOrig"] = form
+        df["LastRate"] = rate.round(1)
+    df["Form"] = score.round(2)
+    return df
+
+@app.route("/score_weights", methods=["GET"])
+def read_score_weights():
+    return jsonify({"w_form": float(session.get("score_w_form", DEFAULT_W_FORM)),
+                    "w_last": float(session.get("score_w_last", DEFAULT_W_LAST))})
+
+@app.route("/set_score_weights", methods=["POST"])
+def set_score_weights():
+    data = request.get_json() or {}
+    try:
+        w_form = _clean_number(data.get("w_form"), "This season's Form weight")
+        w_last = _clean_number(data.get("w_last"), "Last season's TP/MP weight")
+    except ValueError as e:
+        return jsonify({"error": f"⚠️ {e}"}), 400
+    if w_form + w_last <= 0:
+        return jsonify({"error": "⚠️ At least one weight must be above 0."}), 400
+    session["score_w_form"] = w_form
+    session["score_w_last"] = w_last
+    session.modified = True
+    nf, nl = get_score_weights()
+    return jsonify({"message": f"✅ Weights saved: {nf:.0%} this season's Form / {nl:.0%} last season's TP/MP.",
+                    "w_form": w_form, "w_last": w_last})
 
 def to_records(df):
     """DataFrame -> list of dicts with NaN turned into None (valid JSON)."""
@@ -348,6 +402,12 @@ def compute_result():
 
     response_data = {}
 
+    # Every calculation works on the weighted score (this season's Form + last season's TP/MP)
+    extras = option in ("best_team", "best_biweekly_team")
+    updated_players_data = apply_score_blend(updated_players_data, extras=extras)
+    if user_team_data:
+        user_team_data = apply_score_blend(pd.DataFrame(user_team_data)).to_dict(orient="records")
+
     # A user team is optional (best team / bi-weekly team work without one)
     user_team = pd.DataFrame(user_team_data)
     if not user_team.empty:
@@ -357,12 +417,10 @@ def compute_result():
 
     excluded_players = data.get("excluded_players", []) or []
     excluded_teams = data.get("excluded_teams", []) or []
-    tp_weight = data.get("tp_weight", 0)
 
     if option == "best_team":
         # ✅ Allow running best team even if no team was entered
         pool = apply_exclusions(pd.DataFrame(updated_players_data), excluded_players, excluded_teams)
-        pool = apply_tp_blend(pool, tp_weight)
         best_team_finder = BestTeamFinder(pool, salary_cap)
         best_team = best_team_finder.find_best_team()
 
@@ -400,12 +458,11 @@ def compute_result():
                     day_schedule[day_num] = teams
 
         included_players = data.get("included_players", []) or []
-        all_players = full_players_df.copy()
+        all_players = apply_score_blend(full_players_df, extras=True)
         pool = apply_exclusions(all_players, excluded_players, excluded_teams)
         # Forced players always stay in the pool, even if their team/name was excluded
         missing_forced = all_players[all_players["Player"].isin(included_players) & ~all_players["Player"].isin(pool["Player"])]
         pool = pd.concat([pool, missing_forced], ignore_index=True)
-        pool = apply_tp_blend(pool, tp_weight)
 
         # Validate the forced players before optimizing
         forced = pool[pool["Player"].isin(included_players)]
@@ -759,7 +816,7 @@ def compute_wildcard():
     
     # Get user team data for custom prices
     user_team_data = session.get("user_team")
-    user_team_df = pd.DataFrame(user_team_data) if user_team_data else None
+    user_team_df = apply_score_blend(pd.DataFrame(user_team_data)) if user_team_data else None
     
     # Get schedules
     schedules = app.config["SCHEDULE_DATA"]
@@ -811,7 +868,7 @@ def compute_wildcard():
         
         # Create wildcard optimizer
         optimizer = WildcardOptimizer(
-            all_players_df=full_players_df.copy(),
+            all_players_df=apply_score_blend(full_players_df),
             schedule_week1=schedule_week1,
             schedule_week2=schedule_week2,
             schedule_week3=schedule_week3,
@@ -892,10 +949,10 @@ def print_weekly_schedule():
     if schedule_week1 and isinstance(list(schedule_week1.keys())[0] if schedule_week1.keys() else None, str):
         schedule_week1 = {int(k): v for k, v in schedule_week1.items()}
 
-    user_team = pd.DataFrame(user_team_data)
+    user_team = apply_score_blend(pd.DataFrame(user_team_data))
     optimizer = FantasyOptimizer(
         user_team,
-        full_players_df,
+        apply_score_blend(full_players_df),
         schedule_week1,
         schedule_week1
     )
