@@ -1,11 +1,11 @@
-gunicorn
 flask
+flask-session
 pandas
 numpy
-flask-session
+scipy
+waitress
+# only needed to scrape fresh data (not for the demo):
+selenium
+beautifulsoup4
 html5lib
 lxml
-waitress
-numba
-selenium
-beautifulsoup4scipy
