@@ -1,0 +1,47 @@
+{
+  "title": "Fantasy Basketball Optimizer",
+  "slug": "fantasy-basketball-optimizer",
+  "category": "Optimization / Full-stack data application",
+  "ownership_type": "A (personal project, confirmed by the owner)",
+  "affiliation": null,
+  "team_context": "Single-author repository (all 42 commits by the owner)",
+  "tagline": "Constrained optimization for fantasy basketball: best team, substitutions and wildcard rebuilds, with a dashboard and an in-browser demo.",
+  "short_description": "Optimizers for a fantasy basketball league: best team, any-day substitutions and wildcard rebuilds under salary, roster and NBA-team constraints, with a Flask dashboard and a browser demo running the same Python via Pyodide.",
+  "long_description": null,
+  "problem_statement": "Choosing the best one or two mid-week swaps, or a full team for the next three weeks, is a combinatorial search with millions of raw candidates and daily lineup rules, too slow to do by hand or by naive enumeration.",
+  "my_role": null,
+  "my_confirmed_contributions": [],
+  "project_technical_highlights": [
+    "Prefix/suffix-sum decomposition that turns each two-substitution day pair into an O(1) lookup (documented in OPTIMIZER_ALGORITHM.md; speedup not re-measured)",
+    "Best team by knapsack DP; bi-weekly team by MILP (scipy.optimize.milp); wildcard by multi-strategy DP plus local search",
+    "Application logic isolated in services.py and shared by Flask and a Pyodide-based browser demo",
+    "Selenium scraper with a time-based cache"
+  ],
+  "my_technical_highlights": [],
+  "technologies": ["Python", "pandas", "NumPy", "SciPy", "Flask", "Selenium", "Pyodide", "JavaScript", "pytest"],
+  "project_results": [
+    "Single timings on demo data: any-day substitution search about 9 s, weekly about 7-12 s, wildcard 182 s full / 23 s reduced search (no benchmark suite)"
+  ],
+  "my_verified_achievements": [],
+  "technical_challenges": [
+    "Search-space size for two substitutions on different days",
+    "Running scipy/pandas optimizers in the browser without a server (no process pool in Pyodide, long-running searches)"
+  ],
+  "github_url": "https://github.com/yuvalantman/fantasy-manager",
+  "demo_url": "https://yuvalantman.github.io/fantasy-manager/",
+  "thumbnail": null,
+  "visual_assets": [],
+  "status": "Active (used during the 2026-27 season)",
+  "publication_restrictions": [
+    "Scraped NBA Fantasy data is republished in data/ and docs/py/data/: confirm the source's terms before featuring it",
+    "The NBA logo in templates/static/logo.png is third-party branding",
+    "No license file: add one (owner's decision) before inviting reuse"
+  ],
+  "requires_confirmation": [
+    "Owner's personal role and individual contributions (which parts were designed vs. assisted)",
+    "Whether the prefix/suffix 10-20x speedup should be quoted (not re-measured)",
+    "Whether the injury-prediction experiment should appear in the portfolio",
+    "Project status wording and any usage statistics",
+    "Screenshots and thumbnail to capture"
+  ]
+}

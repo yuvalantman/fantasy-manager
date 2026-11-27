@@ -5,3 +5,13 @@ __pycache__/
 .venv/
 .flask_session_demo/
 .claude/
+.env
+.pytest_cache/
+.ipynb_checkpoints/
+.vscode/
+.idea/
+*.log
+
+# Local-only data for the injury-prediction experiment (large / scraped; see research/injury-prediction/README.md)
+research/injury-prediction/*
+!research/injury-prediction/README.md

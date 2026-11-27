@@ -15,8 +15,13 @@ DOCS = ROOT / "docs"
 PY_FILES = ["services.py", "best_team_finder.py", "optimizer.py", "optimizer_prefix_suffix.py", "wildcard.py"]
 DATA_FILES = ["players.csv", "added_players.csv", "last_season_players.csv", "schedule_cache.json"]
 
-if DOCS.exists():
-    shutil.rmtree(DOCS)
+# docs/ also holds hand-written documentation (*.md, portfolio-metadata.json): only the generated site is rebuilt.
+for generated in ("index.html", "js", "py", "static", ".nojekyll"):
+    target = DOCS / generated
+    if target.is_dir():
+        shutil.rmtree(target)
+    elif target.exists():
+        target.unlink()
 (DOCS / "py" / "data").mkdir(parents=True)
 (DOCS / "js").mkdir()
 

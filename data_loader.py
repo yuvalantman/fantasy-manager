@@ -15,7 +15,11 @@ from bs4 import BeautifulSoup
 import time
 
 SORT_OPTION = "Fantasy points per game (last 30)"        # the sort the "Form" column comes from
-LAST_SEASON_CSV = "data/last_season_players.csv"            # last season's table (TP./MP used for the blend)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")                   # anchored to this file, so the cwd does not matter
+LAST_SEASON_CSV = os.path.join(DATA_DIR, "last_season_players.csv")  # last season's table (TP./MP used for the blend)
+PLAYERS_CSV = os.path.join(DATA_DIR, "top_update_players_2027.csv")  # output of load_teams()
+SCHEDULE_CACHE = os.path.join(DATA_DIR, "schedule_cache.json")
 MIN_FORM = 15                                               # keep players with at least this Form...
 
 
@@ -211,7 +215,7 @@ class data_loader:
         return df
 
     def load_teams(self):
-        timestamp_file = "data/teams_scrape_timestamp.json"
+        timestamp_file = os.path.join(DATA_DIR, "teams_scrape_timestamp.json")
 
         # Skip the scrape if the last one is under 6 hours old AND used the same sort as now
         if os.path.exists(timestamp_file):
@@ -242,7 +246,7 @@ class data_loader:
             keep |= best_filter["Player"].isin(last_season_names)
         best_filter = best_filter[keep].copy()
         best_filter = best_filter.sort_values(by="Form", ascending=False).reset_index(drop=True)
-        best_filter.to_csv(r'C:\Users\yuval\notebooks\fantasy_manager\data\top_update_players_2027.csv', index=False)
+        best_filter.to_csv(PLAYERS_CSV, index=False)
         print(f"[INFO] Saved {len(best_filter)} players to CSV.")
 
         # Update timestamp file
@@ -391,7 +395,7 @@ class data_loader:
 
         print(f"[INFO] Saved {out_path}")
 
-    def scrape_and_save_weeks(self, num_weeks=3, cache_path="data/schedule_cache.json"):
+    def scrape_and_save_weeks(self, num_weeks=3, cache_path=SCHEDULE_CACHE):
         driver = self.setup_schedule_driver()
         gw, day = self.get_current_gameweek_day(driver)
         self.go_to_gameweek_day1(driver, day)
@@ -419,7 +423,7 @@ class data_loader:
 
 
     def get_or_update_schedule(self, num_weeks=3):
-        cache_path = "data/schedule_cache.json"
+        cache_path = SCHEDULE_CACHE
 
         if self.is_schedule_cache_valid(cache_path):
             print("[INFO] Using cached schedule")
@@ -442,6 +446,6 @@ class data_loader:
         schedule = pd.DataFrame(array.squeeze())
         schedule["TeamAgg"] = ['ATL','BOS','BKN','CHA','CHI','CLE','DAL','DEN','DET','GSW','HOU','IND','LAC','LAL','MEM','MIA','MIL','MIN','NOP','NYK','OKC','ORL','PHI','PHX','POR','SAC','SAS','TOR','UTA','WAS']
         schedule.columns = schedule.columns.astype(str)
-        schedule.to_csv(r'C:\Users\yuval\notebooks\fantasy_manager\data\GWSchedule27_1.csv')
+        schedule.to_csv(os.path.join(DATA_DIR, "GWSchedule27_1.csv"))
 
 
