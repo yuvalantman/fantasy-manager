@@ -4,6 +4,9 @@
   const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
   const S = { weeks: [], bi: [], subs: [], subType: "weekly", subIdx: 0, wc: [], wcIdx: 0, wcWeeks: [], untradable: [], mustTrade: [], teams: [] };
 
+  /* In the in-browser demo the optimizers run in WebAssembly, so the slow ones need a longer hint. */
+  const slow = (msg) => msg + (window.STATIC_DEMO ? " (in the browser demo this can take 1–2 minutes)" : "");
+
   /* ---------- small render helpers ---------- */
   const notice = (msg, kind = "error") => `<div class="notice ${kind}" role="${kind === "error" ? "alert" : "status"}">${icon(kind === "error" ? "alert" : "info")}<div>${esc(String(msg).replace(/^[✅⚠️\s]+/u, ""))}</div></div>`;
   const placeholder = (ic, msg) => `<div class="placeholder">${icon(ic)}<p>${esc(msg)}</p></div>`;
@@ -166,7 +169,7 @@
   /* ---------- Bi-weekly ---------- */
   async function fetchBiweekly() {
     const out = $("#biweekly_results"); out.innerHTML = "";
-    await withLoader($("#btn_biweekly"), $("#loading_spinner_biweekly"), "Optimising two weeks of games…", async () => {
+    await withLoader($("#btn_biweekly"), $("#loading_spinner_biweekly"), slow("Optimising two weeks of games…"), async () => {
       const { data } = await API.post("/compute_result", { option: "best_biweekly_team", salary_cap: parseFloat($("#biweekly_salary_cap").value) || 100,
         excluded_days: $$(".skip-day:checked").map((c) => +c.value), included_players: P.biIn.items, excluded_players: P.biEx.items, excluded_teams: checkedTeams("bi_excl_teams") });
       if (data.error) { out.innerHTML = notice(data.error); return toast(data.error, "error"); }
@@ -201,7 +204,7 @@
     const type = $("#sub_type").value;
     const body = { option: "best_substitutions", sub_type: type, top_n: parseInt($("#top_n").value) || 5, untradable_players: S.untradable, must_trade_players: S.mustTrade, sub_day: $("#sub_day").value || null, injured_pool_players: P.subInj.items };
     if (type === "late_week_sub") { body.late_week_day = parseInt($("#late_week_day").value) || 7; body.subs_remaining = parseInt($("#subs_remaining").value) || 2; }
-    const msg = type === "weekly_anyday" || type === "biweekly" ? "Searching substitutions… this can take up to 30 seconds" : "Searching substitutions…";
+    const msg = type === "weekly_anyday" || type === "biweekly" ? slow("Searching substitutions… this can take up to 30 seconds") : "Searching substitutions…";
     await withLoader($("#btn_subs"), $("#loading_spinner_subs"), msg, async () => {
       const { data } = await API.post("/compute_result", body);
       if (data.error) { out.innerHTML = notice(data.error); return toast(data.error, "error"); }
@@ -251,7 +254,7 @@
   async function fetchWildcard() {
     const out = $("#wildcard_results"); out.innerHTML = "";
     const weeks = [$("#wildcard_week1").value, $("#wildcard_week2").value, $("#wildcard_week3").value];
-    await withLoader($("#btn_wildcard"), $("#loading_spinner_wildcard"), "Optimising wildcard teams… this may take up to 30 seconds", async () => {
+    await withLoader($("#btn_wildcard"), $("#loading_spinner_wildcard"), slow("Optimising wildcard teams… this may take up to 30 seconds"), async () => {
       const { data } = await API.post("/compute_wildcard", { budget: parseFloat($("#wildcard_budget").value) || 100, top_n: parseInt($("#wildcard_top_n").value) || 5,
         must_include: P.wcIn.items, must_exclude: P.wcEx.items, injured: P.wcInj.items,
         w1: parseFloat($("#wildcard_w1").value) || 0.5, w2: parseFloat($("#wildcard_w2").value) || 0.3, w3: parseFloat($("#wildcard_w3").value) || 0.2, selected_weeks: weeks });

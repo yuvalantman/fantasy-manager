@@ -1,7 +1,0 @@
-{
-  "version": "0.0.1",
-  "configurations": [
-    { "name": "demo", "runtimeExecutable": "python", "runtimeArgs": ["demo/run_demo.py", "--no-browser"], "port": 5000 },
-    { "name": "pages", "runtimeExecutable": "python", "runtimeArgs": ["-m", "http.server", "8000", "--directory", "docs"], "port": 8000 }
-  ]
-}
