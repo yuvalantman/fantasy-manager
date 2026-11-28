@@ -59,7 +59,7 @@ Each player's score is a blend, computed in `FantasyService.apply_score_blend`:
 score = w_form * Form  +  w_last * (last-season TP / MP * 32)
 ```
 
-Defaults are 0.7 / 0.3 and are adjustable per session. Players without last-season data (or with fewer than
+The default is 1.0 / 0.0 (this season's Form only); the top-bar slider changes it per session, from 100/0 to 0/100. Players without last-season data (or with fewer than
 100 minutes) use `Form` alone.
 
 ## Browser demo

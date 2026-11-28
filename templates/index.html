@@ -45,15 +45,16 @@
       <button class="btn sm" id="apply_weeks" data-tip="Sets the two gameweeks used by Bi-Weekly, Substitutions and the Weekly Schedule">Apply</button>
     </div>
     <details class="pop" id="blend_pop">
-      <summary class="btn sm" data-tip="How much each player's score trusts this season's Form vs last season's rate"><span data-icon="sliders"></span> Score blend <b id="blend_label" class="num">70/30</b></summary>
+      <summary class="btn sm" data-tip="How much each player's score trusts this season's Form vs last season's rate"><span data-icon="sliders"></span> Score blend <b id="blend_label" class="num">100/0</b></summary>
       <div class="pop-body">
-        <h4>Player score weights</h4>
-        <p class="small muted" style="margin:4px 0 10px">Used by every feature. Weights are normalised, so 0.7 / 0.3 and 7 / 3 are the same. Players without last-season data use Form only.</p>
-        <div class="grid-2">
-          <div class="field"><label for="w_form">This season's Form</label><input type="number" id="w_form" min="0" step="0.1" value="0.7"></div>
-          <div class="field"><label for="w_last" data-tip="Last season's total points ÷ minutes played × 32">Last season TP/MP×32 <span class="help" aria-hidden="true">?</span></label><input type="number" id="w_last" min="0" step="0.1" value="0.3"></div>
+        <h4>Player score blend</h4>
+        <p class="small muted" style="margin:4px 0 12px">Used by every feature. Slide between this season's Form and last season's rate (total points ÷ minutes × 32). Players without last-season data always use Form.</p>
+        <div class="blend-ends"><span><b>100 / 0</b>This season only</span><span><b>0 / 100</b>Last season only</span></div>
+        <input type="range" id="blend_range" class="blend-range" min="0" max="100" step="5" value="0" aria-label="Score blend: share of last season" aria-describedby="blend_read">
+        <p class="blend-read" id="blend_read">This season <b id="blend_a" class="num">100%</b> · Last season <b id="blend_b" class="num">0%</b></p>
+        <div class="row presets" role="group" aria-label="Presets">
+          <button class="btn sm" data-blend="0">100 / 0</button><button class="btn sm" data-blend="30">70 / 30</button><button class="btn sm" data-blend="50">50 / 50</button><button class="btn sm" data-blend="100">0 / 100</button>
         </div>
-        <div class="split" aria-hidden="true"><span id="split_a" style="width:70%"></span><span id="split_b" style="width:30%"></span></div>
         <p class="small muted" id="score_weights_msg" role="status"></p>
       </div>
     </details>
@@ -133,7 +134,7 @@
             <div class="chips" id="untradable_chips"></div><button class="btn sm" id="btn_untradable" style="margin-top:8px">Choose players…</button></div>
           <div class="option"><div class="label"><span data-icon="alert"></span> Must-trade players</div><p class="small muted">1–2 players that MUST be traded out.</p>
             <div class="chips" id="musttrade_chips"></div><button class="btn sm" id="btn_musttrade" style="margin-top:8px">Choose players…</button></div>
-          <div class="option"><div class="label"><span data-icon="heart"></span> Injured pool players</div><p class="small muted">Injured players are not considered as targets.</p><div id="sub_injured"></div></div>
+          <div class="option"><div class="label"><span data-icon="heart"></span> Injured pool players</div><p class="small muted">Not considered as targets. If one is on your team he counts as 0 form, so he is prioritised to be subbed out.</p><div id="sub_injured"></div></div>
           <div class="grid-2">
             <div class="field"><label for="sub_day" data-tip="Form before this day uses your old team, after it the new team">Substitution day <span class="help" aria-hidden="true">?</span></label>
               <select id="sub_day"><option value="">No preference (Day 1)</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="7">Sunday</option></select></div>
@@ -182,6 +183,13 @@
         <button class="btn primary" id="btn_schedule"><span data-icon="table"></span> Show weekly schedule</button></div>
       <div class="loader" id="loading_spinner_schedule"></div>
       <div class="results" id="weekly_schedule_results"></div>
+      <div class="card matrix-card">
+        <div class="card-head"><h3><span data-icon="calendar"></span> Team schedule matrix</h3>
+          <div class="row"><label for="matrix_sort" class="small muted">Sort</label>
+            <select id="matrix_sort" style="width:auto"><option value="az">Team A–Z</option><option value="games">Most games</option><option value="mine">My players first</option></select></div></div>
+        <p class="small muted legend"><span class="mx on" aria-hidden="true">✓</span> team plays <span class="mx off" aria-hidden="true">✕</span> no game <span class="mine">★2</span> number of your players on that team. Shows both selected gameweeks.</p>
+        <div id="team_matrix"></div>
+      </div>
     </section>
 
     <!-- Add player -->
@@ -212,11 +220,12 @@
   <aside class="team-panel" aria-label="My team">
     <div class="card">
       <h3><span data-icon="users"></span> My Team</h3>
-      <p class="small muted">10 players with the price you hold them at.</p>
+      <p class="small muted">Price you hold each player at (starts at the data price).</p>
+      <button class="btn sm wide" id="btn_browse" style="margin-top:8px" data-tip="Browse every player in a table, filter, and click to add"><span data-icon="table"></span> Browse players…</button>
       <div class="team-rows" id="team_inputs"></div>
       <div class="team-meta"><span>Team value <b id="team_value" class="num">$0.0</b></span><span class="muted">Players <b id="team_count" class="num">0</b>/10</span></div>
-      <div class="field" style="margin-bottom:12px"><label for="extra_salary" data-tip="Unused money in your wallet">Extra salary <span class="help" aria-hidden="true">?</span></label><input type="number" id="extra_salary" placeholder="0" step="0.1" value="0"></div>
-      <div class="row"><button class="btn solid" id="save_team" style="flex:1"><span data-icon="check"></span> Save Team</button>
+      <div class="extra-row"><label for="extra_salary" data-tip="Unused money in your wallet">Extra salary <span class="help" aria-hidden="true">?</span></label><input type="number" id="extra_salary" placeholder="0" step="0.1" value="0"></div>
+      <div class="row" style="flex-wrap:nowrap"><button class="btn solid" id="save_team" style="flex:1;min-width:0"><span data-icon="check"></span> Save Team</button>
         <button class="btn ghost" id="btn_sample" data-tip="Fill in a ready-made example team">Sample</button>
         <button class="btn ghost" id="btn_clear" data-tip="Clear all rows">Clear</button></div>
       <p class="small" id="team_status" role="status" style="margin-top:10px"></p>
@@ -229,6 +238,22 @@
   <div class="dlg-head"><h3 id="pick_title"></h3><p class="small muted" id="pick_hint"></p></div>
   <div class="dlg-body" id="pick_body"></div>
   <div class="dlg-foot"><span class="small muted" id="pick_count" style="margin-right:auto"></span><button class="btn" id="pick_cancel">Cancel</button><button class="btn primary" id="pick_ok">Confirm</button></div>
+</dialog>
+<!-- player table picker -->
+<dialog id="player_dialog" class="wide" aria-labelledby="pt_title">
+  <div class="dlg-head"><div class="row" style="justify-content:space-between;align-items:baseline"><h3 id="pt_title">Browse players</h3><span class="small" id="pt_status" aria-live="polite"></span></div>
+    <p class="small muted">Click a player to add him to the first free slot of My Team. Blocked rows show why: 10 players, 5 per court, 2 per NBA team.</p></div>
+  <div class="pt-filters">
+    <div class="field"><label for="pt_q">Search</label><input type="text" id="pt_q" placeholder="Name…" autocomplete="off"></div>
+    <div class="field"><label for="pt_team">NBA team</label><select id="pt_team"><option value="">All teams</option></select></div>
+    <div class="field"><label for="pt_max">Max salary</label><input type="number" id="pt_max" step="0.1" min="0" placeholder="no limit"></div>
+    <div class="field"><label for="pt_min">Min form</label><input type="number" id="pt_min" step="0.5" min="0" placeholder="any"></div>
+    <label class="check"><input type="checkbox" id="pt_only"> Only players I can add</label>
+    <button class="btn sm" id="pt_reset" type="button">Reset</button>
+  </div>
+  <p class="pt-msg small" id="pt_msg" role="status" aria-live="polite"></p>
+  <div class="pt-body" id="pt_body"></div>
+  <div class="dlg-foot"><span class="small muted" style="margin-right:auto">Form = this season's per-game points; Score = your blended score (Score blend in the top bar).</span><button class="btn primary" id="pt_done">Done</button></div>
 </dialog>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 

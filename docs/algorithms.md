@@ -21,6 +21,13 @@ described in [architecture.md](architecture.md).
 | Any-day / late-week substitutions | `FantasyOptimizerPrefixSuffix` | Exact prefix/suffix-sum decomposition, shortlist and domination pruning | `w1 * week1 + w2 * week2` (late-week: 0.8 * (partial + next) + 0.2 * week after) |
 | Wildcard | `WildcardOptimizer.find_best_wildcard_teams` | Multi-strategy knapsack DP, constraint repair, perturbations, local search | `w1 * W1 + w2 * W2 + w3 * W3` over three gameweeks |
 
+## Injured players (substitutions)
+
+Players listed as injured are removed from the pool of possible targets. If such a player is on your own team, his
+`Form` is set to 0 for every day, so the daily lineups no longer count him and the optimizer is free to move him out.
+This is a soft preference, not a rule like *must trade*: a plan only removes him when that is a good use of the two
+subs.
+
 ## Prefix/suffix decomposition (any-day substitutions)
 
 With two substitutions on days `d1 < d2` the week splits into three segments, each played by a fixed roster

@@ -65,21 +65,23 @@
     list.setAttribute("role", "listbox");
     wrap.appendChild(list);
     input.setAttribute("autocomplete", "off");
-    let items = [], active = -1;
-    const close = () => { list.classList.remove("open"); active = -1; };
+    let items = [], active = -1, seq = 0;
+    const close = () => { seq++; list.classList.remove("open"); active = -1; };
     const render = () => {
       list.innerHTML = items.map((p, i) => `<div class="ac-item" role="option" data-i="${i}" aria-selected="${i === active}">${esc(p)}</div>`).join("");
       list.classList.toggle("open", items.length > 0);
     };
-    const pick = (i) => { const p = items[i]; if (p === undefined) return; close(); onPick(p, input); };
+    const pick = (i) => { const p = items[i]; if (p === undefined) return; items = []; close(); onPick(p, input); };
     const search = debounce(async () => {
       const q = input.value.trim();
       if (q.length < 2) { items = []; return close(); }
+      const mine = ++seq;
       const { data } = await API.get("/autocomplete?query=" + encodeURIComponent(q));
+      if (mine !== seq || document.activeElement !== input) return;   // a pick/close/blur happened while waiting
       items = (Array.isArray(data) ? data : []).filter((p) => !(opts.exclude ? opts.exclude() : []).includes(p)).slice(0, 40);
       active = -1; render();
     });
-    input.addEventListener("input", search);
+    input.addEventListener("input", (e) => { if (e.isTrusted) search(); });   // programmatic value changes never reopen the list
     input.addEventListener("keydown", (e) => {
       if (!list.classList.contains("open")) return;
       if (e.key === "ArrowDown") { active = Math.min(items.length - 1, active + 1); render(); e.preventDefault(); }

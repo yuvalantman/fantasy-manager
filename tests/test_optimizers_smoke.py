@@ -76,3 +76,77 @@ def test_add_player_rejects_players_already_in_the_pool(svc):
     existing = svc.base_players_df.iloc[0]["Player"]
     _, status = svc.add_player({"Player": existing, "$": 5, "Form": 10, "TP.": 100, "Pos": "front", "team": "DEN"})
     assert status == 400
+
+
+def test_default_score_blend_is_this_season_only(svc):
+    assert svc.get_score_weights({}) == (1.0, 0.0)
+    assert svc.get_score_weights_payload({}) == {"w_form": 1.0, "w_last": 0.0}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("sub_type", ["weekly_anyday", "late_week_sub", "weekly"])
+def test_team_salary_keeps_the_price_you_hold_players_at(svc, sample_team, sub_type):
+    """A player you hold at a price different from the data keeps YOUR price in the new team; only incoming players
+    use the data price. So new team salary + wallet left == old team salary + extra salary (money is conserved)."""
+    team = [dict(p) for p in sample_team]
+    team[0]["$"] = round(team[0]["$"] + 1.5, 1)          # held 1.5 above the data price
+    team[1]["$"] = round(team[1]["$"] - 0.7, 1)          # held 0.7 below
+    extra = 2.0
+    s = {}
+    svc.set_user_team(s, {"user_team": team, "extra_salary": extra})
+    first, second = svc.available_weeks()["weeks"][:2]
+    svc.set_week(s, {"current_week": first, "next_week": second})
+    body, status = svc.compute_result(s, {"option": "best_substitutions", "sub_type": sub_type, "top_n": 2})
+    assert status == 200 and body["top_substitutions"], body
+    old_total = sum(p["$"] for p in team)
+    for plan in body["top_substitutions"]:
+        new_total = sum(p["Salary"] for p in plan["new_team"])
+        if sub_type == "weekly":
+            assert plan["new_salary"] == pytest.approx(new_total, abs=0.11)
+            assert new_total - old_total <= extra + 1e-6
+        else:
+            wallet = plan["substitution_plan"]["final_wallet"]
+            assert new_total + wallet == pytest.approx(old_total + extra, abs=0.11)
+            assert plan["new_salary"] == pytest.approx(new_total, abs=0.11)
+
+
+def test_players_table_lists_prices_form_and_score(svc):
+    rows = svc.players_table({})
+    assert len(rows) >= 100
+    first = rows[0]
+    assert {"Player", "Pos", "team", "$", "Form", "Score"} <= set(first)
+    assert {r["Pos"] for r in rows} <= {"front", "back"}
+    assert all(r["Score"] == r["Form"] for r in rows[:20])           # default blend = this season only
+    s = {}
+    svc.set_score_weights(s, {"w_form": 0, "w_last": 100})
+    assert any(r["Score"] != r["Form"] for r in svc.players_table(s))
+
+
+def test_team_matrix_covers_every_team_and_both_weeks(svc, session):
+    body, status = svc.team_matrix(session)
+    assert status == 200 and len(body["weeks"]) == 2
+    teams = {t["team"] for t in body["teams"]}
+    assert set(svc.teams()) <= teams
+    for t in body["teams"]:
+        assert len(t["plays"]) == 2 and all(len(w) == 7 for w in t["plays"])
+    assert any(any(w) for t in body["teams"] for w in t["plays"])
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("sub_type", ["weekly", "weekly_anyday"])
+def test_injured_player_on_my_team_scores_zero(svc, session, sub_type):
+    """A player of my team listed as injured scores 0 in the daily team form (he is not forced out like 'must trade').
+    The optimizer then moves him out whenever that is a good use of the subs; if he stays he must count as 0."""
+    star = max(session["user_team"], key=lambda p: p["Form"])["Player"]   # the most valuable player on the team
+    req = {"option": "best_substitutions", "sub_type": sub_type, "top_n": 3}
+    healthy, _ = svc.compute_result(session, dict(req))
+    assert healthy["injured_on_team"] == []
+    kept = [p for plan in healthy["top_substitutions"] for p in plan["new_team"] if p["Player"] == star]
+    assert kept and all(p["Form"] > 0 for p in kept)
+    injured, status = svc.compute_result(session, dict(req, injured_pool_players=[star]))
+    assert status == 200 and injured["injured_on_team"] == [star]
+    for plan in injured["top_substitutions"]:
+        assert star not in plan["substitutions_in"]
+        assert all(p["Form"] == 0 for p in plan["new_team"] if p["Player"] == star)
+    if sub_type == "weekly":     # with the weekly search the best plans move him out
+        assert any(star in plan["substitutions_out"] for plan in injured["top_substitutions"])

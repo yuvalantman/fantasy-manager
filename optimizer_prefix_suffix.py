@@ -1411,7 +1411,7 @@ class FantasyOptimizerPrefixSuffix:
                     "Pos": p.pos,
                     "team": p.nba_team,
                     "Form": p.form,
-                    "Salary": p.salary_market
+                    "Salary": p.salary_my_team  # held price for kept players, market price for incoming ones
                 })
                 
             # Build weekly schedule display
@@ -1918,7 +1918,7 @@ class FantasyOptimizerPrefixSuffix:
                     "Pos": p.pos,
                     "team": p.nba_team,
                     "Form": p.form,
-                    "Salary": p.salary_market
+                    "Salary": p.salary_my_team  # held price for kept players, market price for incoming ones
                 })
                 
             # Build weekly schedule for next full week only

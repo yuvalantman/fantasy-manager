@@ -55,6 +55,10 @@ class Router:
             out = svc.autocomplete(parse_qs(u.query).get("query", [""])[0])
         elif route == "/get_teams":
             out = svc.teams()
+        elif route == "/players":
+            out = svc.players_table(s)
+        elif route == "/team_matrix":
+            out, status = svc.team_matrix(s)
         elif route == "/get_available_weeks":
             out = svc.available_weeks()
         elif route == "/score_weights":

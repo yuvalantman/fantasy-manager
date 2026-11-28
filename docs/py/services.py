@@ -23,8 +23,8 @@ NBA_TEAMS = {
 }
 ADDED_COLUMNS = ["Player", "$", "Form", "TP.", "MP", "Pos", "team"]
 MP_REF_MINUTES = 32      # TP/MP is points per minute; x32 turns it into a per-game-scale number like Form
-DEFAULT_W_FORM = 0.7     # weight of this season's Form
-DEFAULT_W_LAST = 0.3     # weight of last season's TP/MP x 32
+DEFAULT_W_FORM = 1.0     # weight of this season's Form (default: this season only)
+DEFAULT_W_LAST = 0.0     # weight of last season's TP/MP x 32
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -181,6 +181,30 @@ class FantasyService:
 
     def teams(self):
         return sorted(self.full_players_df["team"].dropna().unique().tolist())
+
+    def players_table(self, session):
+        """Every player in the pool (scraped + hand-added) for the team picker: price, raw Form and blended score."""
+        df = self.apply_score_blend(session, self.full_players_df, extras=True)
+        out = pd.DataFrame({
+            "Player": df["Player"], "Pos": df["Pos"].astype(str).str.lower(), "team": df["team"],
+            "$": pd.to_numeric(df["$"], errors="coerce"), "Form": df["FormOrig"].round(1), "Score": df["Form"].round(1),
+        }).dropna(subset=["Player", "$"])
+        return out.sort_values("Score", ascending=False).to_dict(orient="records")
+
+    def team_matrix(self, session):
+        """Which NBA team plays on which day, for the two selected gameweeks (teams x days)."""
+        weeks = sorted(self.schedule.keys(), key=lambda x: int(x))
+        if not weeks:
+            return _err("⚠️ No schedule data available.")
+        gws = [session.get("selected_gw1"), session.get("selected_gw2")]
+        if gws[0] is None or str(gws[0]) not in self.schedule:
+            gws = weeks[:2]
+        gws = [str(g) for g in gws if g is not None and str(g) in self.schedule]
+        per_week = {g: _int_keys(self.schedule[g]) for g in gws}
+        names = set(self.full_players_df["team"].dropna()) | {t for s in per_week.values() for ts in s.values() for t in ts}
+        teams = [{"team": t, "plays": [[t in per_week[g].get(d, []) for d in range(1, 8)] for g in gws]}
+                 for t in sorted(names)]
+        return {"weeks": gws, "teams": teams}, 200
 
     def available_weeks(self):
         return {"weeks": sorted(self.schedule.keys(), key=lambda x: int(x))}
@@ -395,8 +419,15 @@ class FantasyService:
         injured_pool = data.get("injured_pool_players", [])
         sub_day = data.get("sub_day")
         sub_day = int(sub_day) if sub_day else None
+        injured_on_team = []
         if injured_pool:
             players_data = players_data[~players_data["Player"].isin(injured_pool)]
+            # An injured player on YOUR team scores 0 on every day, so the optimizer prefers to move him out
+            # (without forcing it, unlike "must trade").
+            injured_set = set(injured_pool)
+            injured_on_team = [p["Player"] for p in user_team_data if p["Player"] in injured_set]
+            if injured_on_team:
+                user_team_data = [dict(p, Form=0.0) if p["Player"] in injured_set else p for p in user_team_data]
 
         sched1, sched2 = session.get("schedule_week1"), session.get("schedule_week2")
         if sched1 is None or sched2 is None:
@@ -491,7 +522,7 @@ class FantasyService:
                             "weekly_sched": json.dumps(convert_floats(w["weekly_sched"]))}
                 out.append({"total_biweekly_form": plan["total_biweekly_form"],
                             "week1": week(plan["week1"]), "week2": week(plan["week2"])})
-        return {"top_substitutions": out}, 200
+        return {"top_substitutions": out, "injured_on_team": injured_on_team}, 200
 
     # ---- wildcard ----------------------------------------------------------------------------
     def _wildcard_effort(self):

@@ -15,7 +15,7 @@ def test_flask_app_demo_mode_routes(monkeypatch):
     assert client.get("/static/js/app.js").status_code == 200
     assert "DEN" in client.get("/get_teams").get_json()
     assert client.get("/autocomplete?query=jokic").get_json() == ["Nikola Jokic"]
-    assert client.get("/get_available_weeks").get_json()["weeks"][:2] == ["1", "2"]
+    assert client.get("/get_available_weeks").get_json()["weeks"][:2] == ["6", "7"]
 
 
 def test_pyodide_router_returns_valid_json():

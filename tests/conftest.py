@@ -17,7 +17,10 @@ from services import FantasyService  # noqa: E402
 
 @pytest.fixture(scope="session")
 def sample_team():
-    return json.loads((DATA / "sample_team.json").read_text(encoding="utf-8"))
+    """The UI's sample team (names only) priced from the dataset, like the dashboard's Sample button does."""
+    names = [p["Player"] for p in json.loads((ROOT / "templates" / "static" / "sample_team.json").read_text(encoding="utf-8"))]
+    prices = pd.read_csv(DATA / "players.csv").set_index("Player")["$"]
+    return [{"Player": n, "$": float(prices[n])} for n in names]
 
 
 @pytest.fixture()
@@ -34,8 +37,9 @@ def svc():
 
 @pytest.fixture()
 def session(svc, sample_team):
-    """A session with the sample team saved and gameweeks 1 and 2 selected."""
+    """A session with the sample team saved and the first two gameweeks selected."""
     s = {}
     svc.set_user_team(s, {"user_team": [dict(p) for p in sample_team], "extra_salary": 2})
-    svc.set_week(s, {"current_week": 1, "next_week": 2})
+    first, second = svc.available_weeks()["weeks"][:2]
+    svc.set_week(s, {"current_week": first, "next_week": second})
     return s

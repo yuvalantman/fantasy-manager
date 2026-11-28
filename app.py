@@ -97,6 +97,16 @@ def get_teams():
     return jsonify(service.teams())
 
 
+@app.route("/players")
+def players():
+    return jsonify(service.players_table(session))
+
+
+@app.route("/team_matrix")
+def team_matrix():
+    return reply(service.team_matrix(session))
+
+
 @app.route("/add_player", methods=["POST"])
 def add_player():
     return reply(service.add_player(request.get_json()))

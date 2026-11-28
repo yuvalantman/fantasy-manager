@@ -25,7 +25,7 @@ Implemented and exercised in the dashboard:
 | Weekly Schedule | Who plays on which day for your saved team, with daily totals |
 | Add Player | Add or edit players missing from the scraped data |
 
-Every player's score blends this season's form with last season's per-minute rate (default 70/30, adjustable). The interface has light and dark themes and uses an Okabe-Ito based palette chosen for color-vision deficiency (not formally simulated); trades are marked with arrows and words, not color alone.
+Every player's score blends this season's form with last season's per-minute rate (default 100/0, i.e. this season only; a slider in the top bar blends in last season). The interface has light and dark themes and uses an Okabe-Ito based palette chosen for color-vision deficiency (not formally simulated); trades are marked with arrows and words, not color alone.
 
 ## Architecture
 
