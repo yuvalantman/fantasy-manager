@@ -42,7 +42,7 @@ flowchart LR
     D[data_loader.py - Selenium] --> C[(data/)] --> S
 ```
 
-Details: [docs/architecture.md](docs/architecture.md). Algorithms (objective, constraints, techniques): [docs/algorithms.md](docs/algorithms.md) and [OPTIMIZER_ALGORITHM.md](OPTIMIZER_ALGORITHM.md). The original long-form design notes are in [docs/technical-overview.md](docs/technical-overview.md).
+Details: [docs/architecture.md](docs/architecture.md). Algorithms (objective, constraints, techniques): [docs/algorithms.md](docs/algorithms.md) and [docs/OPTIMIZER_ALGORITHM.md](docs/OPTIMIZER_ALGORITHM.md). The original long-form design notes are in [docs/technical-overview.md](docs/technical-overview.md).
 
 ## Technical approach
 
@@ -76,10 +76,9 @@ data_loader.py              Selenium scraper and cache
 templates/                  Dashboard (HTML) and static CSS/JS
 data/                       Scraped and historical data
 demo/                       Frozen data, local demo runner, browser-demo sources and build script
-docs/                       Documentation, plus the generated GitHub Pages site (index.html, js/, py/, static/)
+docs/                       Documentation (incl. PROJECT_GUIDE.md, OPTIMIZER_ALGORITHM.md), plus the generated GitHub Pages site (index.html, js/, py/, static/)
 tests/                      Smoke and invariant tests (run on the demo data)
 archive/                    Legacy data, scratch files and the old CLI; not used by the app
-OPTIMIZER_ALGORITHM.md      Prefix/suffix algorithm write-up
 ```
 
 `data/` holds only the files the full app reads or writes (scraped player table, schedule cache, last season's table, hand-added players). `demo/data/` is a small frozen snapshot that the demo, the browser demo and the tests use, so they never depend on `data/` or the network. `archive/` keeps unused legacy data, scratch files and the old CLI (`main.py`). `research/injury-prediction/` is a local-only, git-ignored folder for an unrelated early injury-prediction experiment (its notebooks and data are not in the repository).
@@ -102,7 +101,13 @@ pip install -r requirements.txt
 python app.py
 ```
 
-Optional environment variables are listed in [.env.example](.env.example).
+Optional environment variables (the app has working defaults; there is no `.env` loader, set them in your shell, e.g. `$env:PORT=5001` in PowerShell):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `5000` | Port of `python app.py` and `python demo/run_demo.py` |
+| `SECRET_KEY` | dev-only value | Signs Flask sessions; set a long random value if the app is ever exposed beyond localhost |
+| `DEMO_MODE` | unset | `1` runs on the frozen data in `demo/data` with no scraping (`demo/run_demo.py` sets it for you) |
 
 **Tests** (about 30 seconds, no network):
 

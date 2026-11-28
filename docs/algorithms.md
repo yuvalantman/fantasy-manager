@@ -18,7 +18,7 @@ described in [architecture.md](architecture.md).
 | Bi-Weekly Team | `BestTeamFinder.find_best_biweekly_team` | MILP (`scipy.optimize.milp`), top-5 solutions, optional forced players and skipped days | Max two-week daily-lineup score |
 | Weekly substitutions | `FantasyOptimizer.find_best_weekly_substitutions` | Enumerates 0-2 swaps with salary-sorted candidate lookup | Max one-week score |
 | Bi-Weekly substitutions | `FantasyOptimizer.find_best_Biweekly_substitutions` | Week-1 candidates, then a week-2 search from each resulting roster | Max week 1 + week 2 |
-| Any-day / late-week substitutions | `FantasyOptimizerPrefixSuffix` | Exact prefix/suffix-sum decomposition, shortlist and domination pruning | `w1 * week1 + w2 * week2` (late-week: 0.8 * (partial + next) + 0.2 * week after) |
+| Any-day / late-week substitutions | `FantasyOptimizerPrefixSuffix` | Exact prefix/suffix-sum decomposition, shortlist and domination pruning | `w1 * week1 + w2 * week2` (late-week: `w1 * (partial week + next week) + w2 * week after`; the app calls it with w1=1, w2=0 although the UI text says 0.8/0.2) |
 | Wildcard | `WildcardOptimizer.find_best_wildcard_teams` | Multi-strategy knapsack DP, constraint repair, perturbations, local search | `w1 * W1 + w2 * W2 + w3 * W3` over three gameweeks |
 
 ## Injured players (substitutions)
@@ -33,7 +33,7 @@ subs.
 With two substitutions on days `d1 < d2` the week splits into three segments, each played by a fixed roster
 (T0, T1, T2). Prefix sums of T0 and T1 and suffix sums of T2 make each `(d1, d2)` pair an O(1) lookup instead of
 a fresh 7-day simulation. The full derivation, pseudocode and complexity accounting are in
-[`OPTIMIZER_ALGORITHM.md`](../OPTIMIZER_ALGORITHM.md). The 10-20x speedup stated there is the author's earlier
+[`OPTIMIZER_ALGORITHM.md`](OPTIMIZER_ALGORITHM.md). The 10-20x speedup stated there is the author's earlier
 measurement and has not been re-measured as part of this documentation pass.
 
 ## Wildcard

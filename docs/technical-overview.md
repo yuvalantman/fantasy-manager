@@ -2,7 +2,7 @@
 
 Design notes on the problem, the optimizers and the development history. This is the original long-form README,
 kept for its technical detail. Newer material: [architecture.md](architecture.md) and [algorithms.md](algorithms.md).
-The prefix/suffix write-up is in [`../OPTIMIZER_ALGORITHM.md`](../OPTIMIZER_ALGORITHM.md).
+The prefix/suffix write-up is in [`OPTIMIZER_ALGORITHM.md`](OPTIMIZER_ALGORITHM.md).
 
 > Edited after the repository cleanup: the data file name and the front-end/Numba details were updated to match
 > the code. The "~10-20x speedup" in section 4 is the author's earlier estimate and was not re-measured.
@@ -97,7 +97,7 @@ A **Flask web application** with:
 
 ## 4. The Core Algorithmic Contribution: Prefix/Suffix Substitution Optimizer
 
-This is the most technically interesting part of the project (documented in detail in [`OPTIMIZER_ALGORITHM.md`](../OPTIMIZER_ALGORITHM.md)).
+This is the most technically interesting part of the project (documented in detail in [`OPTIMIZER_ALGORITHM.md`](OPTIMIZER_ALGORITHM.md)).
 
 ### The naive search space
 For a 10-player team with ~25–50 viable candidate players per position over a 7-day week:

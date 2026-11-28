@@ -12,7 +12,7 @@
   "my_role": null,
   "my_confirmed_contributions": [],
   "project_technical_highlights": [
-    "Prefix/suffix-sum decomposition that turns each two-substitution day pair into an O(1) lookup (documented in OPTIMIZER_ALGORITHM.md; speedup not re-measured)",
+    "Prefix/suffix-sum decomposition that turns each two-substitution day pair into an O(1) lookup (documented in docs/OPTIMIZER_ALGORITHM.md; speedup not re-measured)",
     "Best team by knapsack DP; bi-weekly team by MILP (scipy.optimize.milp); wildcard by multi-strategy DP plus local search",
     "Application logic isolated in services.py and shared by Flask and a Pyodide-based browser demo",
     "Selenium scraper with a time-based cache"
