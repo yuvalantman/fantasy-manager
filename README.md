@@ -48,12 +48,24 @@ Details: [docs/architecture.md](docs/architecture.md). Algorithms (objective, co
 
 - **Best team:** knapsack dynamic programming per court, combined over budget splits, with a heuristic repair for the NBA-team cap.
 - **Bi-weekly team:** mixed-integer linear program (`scipy.optimize.milp`).
-- **Any-day substitutions:** the week is split into segments played by fixed rosters, so prefix/suffix sums replace repeated 7-day simulations; candidates are shortlisted and dominated ones pruned. Objective: `w1 * week1 + w2 * week2`.
+- **Weekly substitutions:** every 0-2 player swap over the whole pool. For each set of sold players, every pool player's gain is computed in one numpy pass. A day's lineup value (best 5, at most 3 per court) has diminishing returns (it is submodular), so `gain(a) + gain(b)` bounds what a pair can add. Pairs whose bound cannot beat the current top results are skipped and the rest are evaluated exactly: the answer is the same as checking all of them, while fewer than 0.1% are actually evaluated.
+- **Bi-weekly substitutions:** 0-2 swaps before week 1 and 0-2 more before week 2 under one budget. Both weeks use the any-day search, so every sub can happen on its own day (week 1 from the chosen substitution day onwards). The best 50 distinct week-1 rosters are each extended with a week-2 search; plans are ranked by `w1 * week1 + w2 * week2` (default 1 / 1, adjustable in the dashboard).
+- **Any-day substitutions:** the week is split into segments played by fixed rosters, so prefix/suffix sums replace repeated 7-day simulations; candidates are shortlisted and dominated ones pruned. Double subs are bounded the same way as weekly ones (a lineup never improves by losing a player, and a player adds less to a stronger roster), so options that cannot reach the current top results are skipped and the rest are evaluated exactly. Objective: `w1 * week1 + w2 * week2` (weights adjustable in the dashboard; late-week mode works the same way over the rest of this week, next week and the week after).
 - **Wildcard:** multi-strategy knapsack DP, constraint repair, randomized perturbations and hill-climbing local search; a heuristic that returns diverse good teams, not a proof of optimality.
 
 ## Results
 
-No benchmark suite exists, so there are no formal accuracy or speed claims. Single timings on the demo data (Windows, native Python): the any-day substitution search finished in about 9 s and the weekly search in about 7-12 s. Wildcard took 182 s with the full search and about 23 s with the reduced search used in the demo; bi-weekly substitutions took 225 s full. See [docs/algorithms.md](docs/algorithms.md).
+No benchmark suite exists, so there are no formal accuracy claims. Single timings on the demo data (Windows, native Python, full search, November 2026):
+
+| Tool | Before | Now | Notes |
+|---|---|---|---|
+| Weekly substitutions | 16 s | 0.1 s | Exact bound pruning; also fixed scoring when a sold starter is replaced by a bench player |
+| Bi-weekly substitutions | ~230 s (20 week-1 candidates, subs on one fixed day per week) | 2-3 s (50 candidates, any-day subs in both weeks) | Better plans on the demo data (e.g. 1623.4 vs 1611.2; with substitution day 3, 1537.0 vs 1526.5) |
+| Any-day substitutions | 8 s | 0.1 s | Identical results; 0.7 s when week 2 has weight (the bound pruning applies when it has none) |
+| Late-week substitutions | 0.4 s | 0.4 s | |
+| Wildcard | 182 s | 182 s | About 23 s with the reduced search used in the browser demo |
+
+The speedups that do not change results were verified by comparing the top plans with the previous code on several scenarios (must-trade, untradable, substitution day, week weights). See [docs/algorithms.md](docs/algorithms.md).
 
 ## Technology stack
 
@@ -130,7 +142,8 @@ Player statistics and schedules are scraped from the NBA Fantasy website; `demo/
 
 - `BestTeamFinder.find_best_team` can return 9 players when its heuristic repair of the NBA-team cap finds no replacement (marked `xfail` in the tests).
 - The scraper depends on the provider's generated CSS class names and will break when the site changes.
-- In the browser demo, Wildcard and bi-weekly substitutions use a narrower search and take 1-2 minutes.
+- In the browser demo, Wildcard and bi-weekly substitutions use a narrower search (Wildcard can take 1-2 minutes).
+- Bi-weekly substitutions extend only the best 50 week-1 rosters (ranked by week-1 score), and any-day substitutions consider a 60-player shortlist, so neither is a proof of optimality (both matched wider searches on the demo data).
 - No continuous integration yet.
 
 ## License

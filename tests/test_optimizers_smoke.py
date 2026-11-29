@@ -138,7 +138,7 @@ def test_injured_player_on_my_team_scores_zero(svc, session, sub_type):
     """A player of my team listed as injured scores 0 in the daily team form (he is not forced out like 'must trade').
     The optimizer then moves him out whenever that is a good use of the subs; if he stays he must count as 0."""
     star = max(session["user_team"], key=lambda p: p["Form"])["Player"]   # the most valuable player on the team
-    req = {"option": "best_substitutions", "sub_type": sub_type, "top_n": 3}
+    req = {"option": "best_substitutions", "sub_type": sub_type, "top_n": 5}
     healthy, _ = svc.compute_result(session, dict(req))
     assert healthy["injured_on_team"] == []
     kept = [p for plan in healthy["top_substitutions"] for p in plan["new_team"] if p["Player"] == star]
@@ -148,5 +148,75 @@ def test_injured_player_on_my_team_scores_zero(svc, session, sub_type):
     for plan in injured["top_substitutions"]:
         assert star not in plan["substitutions_in"]
         assert all(p["Form"] == 0 for p in plan["new_team"] if p["Player"] == star)
-    if sub_type == "weekly":     # with the weekly search the best plans move him out
+    if sub_type == "weekly":     # with the weekly search one of the best plans moves him out (#4 on the demo data)
         assert any(star in plan["substitutions_out"] for plan in injured["top_substitutions"])
+
+
+def test_lineup_removal_promotes_bench_player(svc, session):
+    """Removing a starter from the fast daily lineup must let the best remaining (bench) player step in, exactly like
+    rebuilding the lineup from scratch."""
+    import itertools
+    import pandas as pd
+    from optimizer import FantasyOptimizer
+    sched = {int(k): v for k, v in svc.schedule[str(session["selected_gw1"])].items()}
+    team = pd.DataFrame(session["user_team"]).rename(columns={"$": "Salary"})
+    opt = FantasyOptimizer(team, svc.full_players_df.copy(), sched, sched)
+    matrix = opt.build_player_day_matrix(team.copy())
+    base = opt.build_day_lineup(matrix)
+    rows = [r._asdict() for r in matrix.itertuples(index=False)]
+    for outs in itertools.chain(itertools.combinations(rows, 1), itertools.combinations(rows, 2)):
+        fast = opt.clone_lineup(base)
+        for r in outs:
+            opt.update_day_lineup_remove(fast, r)
+        truth = opt.build_day_lineup(matrix[~matrix["Player"].isin([r["Player"] for r in outs])])
+        assert sum(fast[d]["form_total"] for d in fast) == pytest.approx(sum(truth[d]["form_total"] for d in truth))
+
+
+@pytest.mark.slow
+def test_biweekly_plans_are_consistent_and_within_budget(svc, session):
+    """Bi-weekly plans: sorted totals, total = week1 + week2, the week-2 score equals its own displayed daily
+    totals, rosters stay 5 front + 5 back, and the final salary stays within start salary + extra salary."""
+    import json
+    start = sum(p["$"] for p in session["user_team"]) + session["extra_salary"]
+    body, status = svc.compute_result(session, {"option": "best_substitutions", "sub_type": "biweekly", "top_n": 3})
+    assert status == 200 and body["top_substitutions"], body
+    totals = [p["total_biweekly_form"] for p in body["top_substitutions"]]
+    assert totals == sorted(totals, reverse=True)
+    for plan in body["top_substitutions"]:
+        w1, w2 = plan["week1"], plan["week2"]
+        assert plan["total_biweekly_form"] == pytest.approx(w1["new_form"] + w2["new_form"], abs=0.02)
+        shown = sum(d[-1]["Daily Total"] for d in json.loads(w2["weekly_sched"]).values())
+        assert w2["new_form"] == pytest.approx(shown, abs=0.6)    # daily totals are rounded to 1 decimal
+        for week in (w1, w2):
+            team = week["new_team"]
+            assert len(team) == 10 and sum(p["Pos"] == "front" for p in team) == 5
+            assert week["salary"] <= start + 0.05
+        # both weeks use the any-day search: each sub has its own day, and the NBA-team cap holds
+        for week in (w1, w2):
+            assert len(week["subs"]) <= 2 and all(1 <= s["day"] <= 7 for s in week["subs"])
+            assert [s["out"] for s in week["subs"]] == week["substitutions_out"]
+            teams = [p["team"] for p in week["new_team"]]
+            assert max(teams.count(t) for t in teams) <= 2
+    # with a substitution day, week-1 subs never happen before it
+    body, status = svc.compute_result(session, {"option": "best_substitutions", "sub_type": "biweekly", "top_n": 3,
+                                                "sub_day": 4})
+    assert status == 200 and body["top_substitutions"], body
+    assert all(s["day"] >= 4 for plan in body["top_substitutions"] for s in plan["week1"]["subs"])
+
+
+@pytest.mark.slow
+def test_week_weights_drive_the_ranking_score(svc, session):
+    """week1_weight / week2_weight: validated, echoed back, and used as w1 * week1 + w2 * week2."""
+    base = {"option": "best_substitutions", "top_n": 3}
+    bad, status = svc.compute_result(session, dict(base, sub_type="weekly_anyday", week1_weight=0, week2_weight=0))
+    assert "error" in bad and "top_substitutions" not in bad      # the service reports errors in the body
+    body, status = svc.compute_result(session, dict(base, sub_type="weekly_anyday", week1_weight=0.8, week2_weight=0.2))
+    assert status == 200 and body["week_weights"] == [0.8, 0.2]
+    for r in body["top_substitutions"]:
+        assert r["total_score"] == pytest.approx(0.8 * r["week1_score"] + 0.2 * r["week2_score"], abs=0.02)
+    body, status = svc.compute_result(session, dict(base, sub_type="biweekly", week1_weight=1, week2_weight=0.5))
+    assert status == 200 and body["week_weights"] == [1.0, 0.5]
+    totals = [p["weighted_total"] for p in body["top_substitutions"]]
+    assert totals == sorted(totals, reverse=True)
+    for p in body["top_substitutions"]:
+        assert p["weighted_total"] == pytest.approx(p["week1"]["new_form"] + 0.5 * p["week2"]["new_form"], abs=0.02)

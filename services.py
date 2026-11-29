@@ -441,8 +441,15 @@ class FantasyService:
         team_df = pd.DataFrame(user_team_data)
         pool_df = pd.DataFrame(players_data)
         optimizer = FantasyOptimizer(team_df, pool_df, sched1, sched2)
-        w1 = float(data.get("week1_weight", 1.0))
-        w2 = float(data.get("week2_weight", 0.0))
+        # Week weights (score = w1 * week 1 + w2 * week 2). Defaults when not sent: bi-weekly 1/1, any-day and
+        # late-week 1/0 (the dashboard always sends them).
+        try:
+            w1 = float(data.get("week1_weight", 1.0))
+            w2 = float(data.get("week2_weight", 1.0 if sub_type == "biweekly" else 0.0))
+        except (TypeError, ValueError):
+            return _err("⚠️ Week weights must be numbers.")
+        if w1 < 0 or w2 < 0 or w1 + w2 <= 0:
+            return _err("⚠️ Week weights must be non-negative and not both 0.")
 
         if sub_type == "weekly":
             best = optimizer.find_best_weekly_substitutions(extra_salary, top_n, untradable_players=untradable,
@@ -481,7 +488,8 @@ class FantasyService:
         elif sub_type == "biweekly":
             best = optimizer.find_best_Biweekly_substitutions(extra_salary, top_n, untradable_players=untradable,
                                                               must_trade_players=must_trade, sub_day=sub_day,
-                                                              week1_candidates=2 if self.reduced_search else None)
+                                                              week1_candidates=2 if self.reduced_search else None,
+                                                              week1_weight=w1, week2_weight=w2)
         else:
             return _err("⚠️ Invalid substitution type.")
 
@@ -519,10 +527,15 @@ class FantasyService:
                     return {"new_form": w["new_form"], "current_form": w["current_form"], "salary": w["salary"],
                             "substitutions_out": w["out"], "substitutions_in": w["in"],
                             "new_team": clean_dict_keys(w["team"]),
-                            "weekly_sched": json.dumps(convert_floats(w["weekly_sched"]))}
+                            "weekly_sched": json.dumps(convert_floats(w["weekly_sched"])),
+                            "subs": w.get("subs")}   # week 2: [{day, out, in, out_salary, in_salary}]
                 out.append({"total_biweekly_form": plan["total_biweekly_form"],
+                            "weighted_total": plan["weighted_total"],
                             "week1": week(plan["week1"]), "week2": week(plan["week2"])})
-        return {"top_substitutions": out, "injured_on_team": injured_on_team}, 200
+        body = {"top_substitutions": out, "injured_on_team": injured_on_team}
+        if sub_type != "weekly":
+            body["week_weights"] = [w1, w2]
+        return body, 200
 
     # ---- wildcard ----------------------------------------------------------------------------
     def _wildcard_effort(self):

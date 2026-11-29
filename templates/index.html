@@ -124,10 +124,18 @@
             </select></div>
           <div id="late_week_options" class="option late" hidden>
             <div class="label"><span data-icon="moon"></span> Late-week settings</div>
-            <p class="small">You are near the end of the current week with subs left: finds the best subs for the remaining days plus next week. Score = 0.8 × (partial + next week) + 0.2 × week after.</p>
+            <p class="small">You are near the end of the current week with subs left: finds the best subs for the remaining days plus next week. How much the week after counts is set in Week weights below.</p>
             <div class="grid-2">
               <div class="field"><label for="late_week_day">Current day</label><select id="late_week_day"><option value="5">Friday (5)</option><option value="6">Saturday (6)</option><option value="7" selected>Sunday (7)</option></select></div>
               <div class="field"><label for="subs_remaining">Subs left</label><select id="subs_remaining"><option value="1">1</option><option value="2" selected>2</option></select></div>
+            </div>
+          </div>
+          <div id="week_weights" class="option" hidden>
+            <div class="label"><span data-icon="calendar"></span> Week weights</div>
+            <p class="small muted" id="week_weights_hint"></p>
+            <div class="grid-2">
+              <div class="field"><label for="week1_weight" id="week1_weight_label">Week 1 weight</label><input type="number" id="week1_weight" min="0" max="10" step="0.1" value="1"></div>
+              <div class="field"><label for="week2_weight" id="week2_weight_label">Week 2 weight</label><input type="number" id="week2_weight" min="0" max="10" step="0.1" value="0"></div>
             </div>
           </div>
           <div class="option"><div class="label"><span data-icon="lock"></span> Untradable players</div><p class="small muted">Players you want to keep. They are never replaced.</p>
@@ -136,7 +144,7 @@
             <div class="chips" id="musttrade_chips"></div><button class="btn sm" id="btn_musttrade" style="margin-top:8px">Choose players…</button></div>
           <div class="option"><div class="label"><span data-icon="heart"></span> Injured pool players</div><p class="small muted">Not considered as targets. If one is on your team he counts as 0 form, so he is prioritised to be subbed out.</p><div id="sub_injured"></div></div>
           <div class="grid-2">
-            <div class="field"><label for="sub_day" data-tip="Form before this day uses your old team, after it the new team">Substitution day <span class="help" aria-hidden="true">?</span></label>
+            <div class="field"><label for="sub_day" data-tip="Days before it are played by your current team. Weekly: both subs happen on this day. Bi-weekly: week-1 subs can happen on this day or any later day">Substitution day <span class="help" aria-hidden="true">?</span></label>
               <select id="sub_day"><option value="">No preference (Day 1)</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="7">Sunday</option></select></div>
             <div class="field"><label for="top_n">Options to show</label><input type="number" id="top_n" min="1" max="10" value="5"></div>
           </div>

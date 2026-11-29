@@ -343,21 +343,14 @@ class FantasyOptimizerPrefixSuffix:
         """Build efficient lookup structures for schedule and form data."""
         # Form lookup: (player, team) -> form
         self.form_lookup = {
-            (row["Player"], row["team"]): row["Form"] 
-            for _, row in self.best_filter.iterrows()
+            (p, t): f for p, t, f in zip(self.best_filter["Player"], self.best_filter["team"], self.best_filter["Form"])
         }
-        
+
         # Player name lookup to full row (used for market price lookups)
-        self.player_lookup = {
-            row["Player"]: row.to_dict()
-            for _, row in self.best_filter.iterrows()
-        }
-        
+        self.player_lookup = {row["Player"]: row for row in self.best_filter.to_dict(orient="records")}
+
         # My team salary lookup (user's custom value for selling)
-        self.my_team_salary_lookup = {
-            row["Player"]: row["Salary"]
-            for _, row in self.my_team.iterrows()
-        }
+        self.my_team_salary_lookup = dict(zip(self.my_team["Player"], self.my_team["Salary"]))
         
     def _create_player_data(self, row: dict, is_my_team: bool, idx: int) -> PlayerData:
         """Create lightweight PlayerData from DataFrame row."""
@@ -393,17 +386,17 @@ class FantasyOptimizerPrefixSuffix:
         
         # Build my team players
         self._my_team_players = []
-        for idx, (_, row) in enumerate(self.my_team.iterrows()):
-            player = self._create_player_data_with_schedule(row.to_dict(), True, idx, schedule_dict)
+        for idx, row in enumerate(self.my_team.to_dict(orient="records")):
+            player = self._create_player_data_with_schedule(row, True, idx, schedule_dict)
             self._my_team_players.append(player)
             self._player_data_cache[row["Player"]] = player
             
         # Build pool players (excluding my team)
         my_team_names = set(self.my_team["Player"].tolist())
         self._pool_players = []
-        for idx, (_, row) in enumerate(self.best_filter.iterrows()):
+        for idx, row in enumerate(self.best_filter.to_dict(orient="records")):
             if row["Player"] not in my_team_names:
-                player = self._create_player_data_with_schedule(row.to_dict(), False, idx, schedule_dict)
+                player = self._create_player_data_with_schedule(row, False, idx, schedule_dict)
                 self._pool_players.append(player)
                 self._player_data_cache[row["Player"]] = player
                 
@@ -473,34 +466,27 @@ class FantasyOptimizerPrefixSuffix:
     def _compute_daily_score(self, players: List[PlayerData], day: int) -> float:
         """
         Compute score for a single day using lineup rules.
-        
+
         Rules:
         - Pick top 5 players among those playing that day
         - Max 3 from front position, max 3 from back position
         - Among top 3 front + top 3 back, pick best 5
         """
+        i = day - 1
         front_forms = []
         back_forms = []
-        
         for p in players:
-            form = p.get_day_form(day)
+            form = p.day_forms[i]
             if form > 0:
                 if p.pos == "front":
                     front_forms.append(form)
                 else:
                     back_forms.append(form)
-                    
-        # Get top 3 from each position
+
         front_forms.sort(reverse=True)
         back_forms.sort(reverse=True)
-        
-        top_front = front_forms[:3]
-        top_back = back_forms[:3]
-        
-        # Combine and take top 5
-        combined = top_front + top_back
+        combined = front_forms[:3] + back_forms[:3]
         combined.sort(reverse=True)
-        
         return sum(combined[:5])
     
     def _compute_weekly_score(self, players: List[PlayerData], 
@@ -928,25 +914,37 @@ class FantasyOptimizerPrefixSuffix:
     
     def _week2_baseline_score(self, players: List[PlayerData], 
                                stats: Optional['PerformanceStats'] = None) -> float:
-        """Compute week 2 score for given team (no additional subs)."""
+        """Compute week 2 score for given team (no additional subs).
+
+        Cached per roster (set of names), and each player's week-2 data is built once.
+        """
         if not self.schedule_second:
             return 0.0
         
         if stats:
             stats.count_week2_baseline_calls += 1
+        score_cache = self.__dict__.setdefault("_week2_score_cache", {})
+        key = frozenset(p.name for p in players)
+        cached = score_cache.get(key)
+        if cached is not None:
+            return cached
             
-        # Rebuild player data for week 2 schedule
+        # Week-2 player data (schedule 2), built once per player
+        player_cache = self.__dict__.setdefault("_week2_player_cache", {})
         week2_players = []
         for p in players:
-            row = self.player_lookup.get(p.name)
-            if row:
-                week2_player = self._create_player_data_with_schedule(
+            if p.name not in player_cache:
+                row = self.player_lookup.get(p.name)
+                player_cache[p.name] = self._create_player_data_with_schedule(
                     row, True, p.idx, self.playing_teams_second_dict
-                )
-                week2_players.append(week2_player)
+                ) if row else None
+            if player_cache[p.name] is not None:
+                week2_players.append(player_cache[p.name])
                 
-        return self._compute_weekly_score(week2_players, 1, 7)
-    
+        score = self._compute_weekly_score(week2_players, 1, 7)
+        score_cache[key] = score
+        return score
+
     def find_best_weekly_substitutions_any_day(
         self,
         extra_salary: float = 0,
@@ -957,7 +955,8 @@ class FantasyOptimizerPrefixSuffix:
         w2: float = 0.0,
         allow_domination_prune: bool = True,
         shortlist_k: int = 60,
-        processes: int = None
+        processes: int = None,
+        min_sub_day: int = 1
     ) -> List[Dict[str, Any]]:
         """
         Find best substitution plans allowing subs on any day 1-7.
@@ -974,6 +973,7 @@ class FantasyOptimizerPrefixSuffix:
             allow_domination_prune: Whether to apply domination pruning
             shortlist_k: Number of candidates to keep in shortlist
             processes: Number of processes for parallel evaluation (None = auto)
+            min_sub_day: first day a substitution may happen (days before it are played by the current team)
             
         Returns:
             List of top_n substitution plans, each containing:
@@ -997,6 +997,7 @@ class FantasyOptimizerPrefixSuffix:
             processes = max(1, cpu_count() - 1)
             
         extra_salary = float(extra_salary)
+        first_day = min(7, max(1, int(min_sub_day or 1)))
         
         # Build lightweight data structures
         t0 = time.perf_counter()
@@ -1030,17 +1031,51 @@ class FantasyOptimizerPrefixSuffix:
         front_candidates = [c for c in shortlist if c.pos == "front"]
         back_candidates = [c for c in shortlist if c.pos == "back"]
         
-        # Results heap (min-heap, so we store negated scores)
-        results = []
-        
+        # Top-N results (min-heap of (weighted_score, -insertion_order, result)). Equivalent to collecting every
+        # result, keeping the valid ones and stable-sorting by weighted score, but a result dict is only built when
+        # it can enter the top N.
+        top_heap = []
+        push_seq = 0
+
+        def offer(weighted_score, make_result):
+            nonlocal push_seq
+            stats.count_results_total += 1
+            if len(top_heap) >= top_n and weighted_score <= top_heap[0][0]:
+                return
+            r = make_result()
+            if check_each and not self._check_team_constraints(r["final_players"]):
+                return
+            push_seq += 1
+            item = (weighted_score, -push_seq, r)
+            if len(top_heap) < top_n:
+                heapq.heappush(top_heap, item)
+            else:
+                heapq.heapreplace(top_heap, item)
+
+        # The loops below keep every roster at 10 players with 5F + 5B (same-court swaps) and enforce the NBA-team
+        # cap, so final rosters are valid whenever the starting roster is. Only otherwise check each result.
+        check_each = not self._check_team_constraints(team_state.players)
+
+        # The week-2 baseline only changes the ranking when w2 != 0; otherwise it is computed for the winners only.
+        need_week2 = bool(self.schedule_second) and w2 != 0
+
+        def week2_of(players):
+            return self._week2_baseline_score(players, stats) if need_week2 else 0.0
+
+        def suffix_from(daily, start_day):
+            # Same summation order as _compute_segment_score(players, start_day, 7).
+            total = 0.0
+            for day in range(start_day, 8):
+                total += daily[day - 1]
+            return total
+
         # === Evaluate no substitution ===
         t0 = time.perf_counter()
         no_sub_score = base_weekly_score
-        week2_score = self._week2_baseline_score(team_state.players, stats) if self.schedule_second else 0
+        week2_score = week2_of(team_state.players)
         stats.time_week2_baseline += time.perf_counter() - t0
         weighted_score = w1 * no_sub_score + w2 * week2_score
-        
-        results.append({
+        offer(weighted_score, lambda: {
             "weighted_score": weighted_score,
             "week1_score": no_sub_score,
             "week2_score": week2_score,
@@ -1049,121 +1084,197 @@ class FantasyOptimizerPrefixSuffix:
             "final_players": team_state.players,
             "final_wallet": extra_salary
         })
-        stats.count_results_total += 1
-        
+
         # === Evaluate single substitutions ===
         logger.info("🔄 Evaluating single substitutions...")
         single_sub_count = 0
         t_single_start = time.perf_counter()
-        
+
         out_combos_1 = self._generate_out_combinations(
             team_state, untradable_players, must_trade_players, 1
         )
         stats.count_out_combos_1 = len(out_combos_1)
-        
+
+        # (out, in) -> None if infeasible, else (new_players, daily scores of new team, final wallet, week-2 score).
+        # Feasibility and the new team do not depend on the sub day, so they are computed once instead of 7 times.
+        single_cache = {}
+
+        def single_info(out_player, in_player):
+            key = (out_player.name, in_player.name)
+            if key in single_cache:
+                return single_cache[key]
+            info = None
+            if self._evaluate_single_sub(team_state, out_player, in_player, 7, extra_salary) is not None:
+                new_players = self._apply_substitution(team_state.players, [out_player], [in_player])
+                stats.count_apply_substitution += 1
+                daily = [self._compute_daily_score(new_players, d) for d in range(1, 8)]
+                t_w2 = time.perf_counter()
+                w2_score = week2_of(new_players)
+                stats.time_week2_baseline += time.perf_counter() - t_w2
+                info = (new_players, daily,
+                        extra_salary + out_player.salary_my_team - in_player.salary_market, w2_score)
+            single_cache[key] = info
+            return info
+
         for (out_player,) in out_combos_1:
-            # Find matching position candidates
             candidates_for_pos = front_candidates if out_player.pos == "front" else back_candidates
-            
-            for sub_day in range(1, 8):
+
+            for sub_day in range(first_day, 8):
                 for in_player in candidates_for_pos:
                     if in_player.name in team_state.player_names:
                         continue
-                    
+
                     stats.count_single_sub_evaluated += 1
-                    
-                    result = self._evaluate_single_sub(
-                        team_state, out_player, in_player, sub_day, extra_salary
-                    )
-                    
-                    if result is None:
+                    info = single_info(out_player, in_player)
+                    if info is None:
                         continue
-                    
+
                     stats.count_single_sub_valid += 1
                     single_sub_count += 1
-                    total_score, final_wallet, _ = result
-                    
-                    # Compute week 2 score
-                    t_w2 = time.perf_counter()
-                    new_players = self._apply_substitution(
-                        team_state.players, [out_player], [in_player]
-                    )
-                    stats.count_apply_substitution += 1
-                    week2_score = self._week2_baseline_score(new_players, stats) if self.schedule_second else 0
-                    stats.time_week2_baseline += time.perf_counter() - t_w2
+                    new_players, daily, final_wallet, week2_score = info
+                    total_score = team_state.prefix_sums[sub_day - 1] + suffix_from(daily, sub_day)
                     weighted_score = w1 * total_score + w2 * week2_score
-                    
-                    results.append({
+                    offer(weighted_score, lambda: {
                         "weighted_score": weighted_score,
                         "week1_score": total_score,
                         "week2_score": week2_score,
                         "num_subs": 1,
                         "subs": [
                             {"day": sub_day, "out": out_player.name, "in": in_player.name,
-                             "out_salary": out_player.salary_my_team, 
+                             "out_salary": out_player.salary_my_team,
                              "in_salary": in_player.salary_market}
                         ],
                         "final_players": new_players,
                         "final_wallet": final_wallet
                     })
-                    stats.count_results_total += 1
-                    
+
         stats.time_single_sub_eval = time.perf_counter() - t_single_start
         logger.info(f"  Evaluated {single_sub_count} single sub scenarios")
-        
+
+        # Exact bound pruning for double subs (only when the ranking score is w1 * week1: w2 == 0 and w1 > 0).
+        # A day's lineup value never drops when a player is added and gains less when added to a bigger roster
+        # (submodular), so cheap numpy upper bounds can skip options that cannot beat the current top-N threshold.
+        # Everything not skipped is evaluated exactly as before, in the same order, so the results are identical.
+        prune_diff = w2 == 0 and w1 > 0
+        shortlist_all = front_candidates + back_candidates
+        sl_index = {c.name: i for i, c in enumerate(shortlist_all)}
+        sl_forms = np.array([c.day_forms for c in shortlist_all], dtype=float).reshape(len(shortlist_all), 7)
+        sl_front = np.array([c.pos == "front" for c in shortlist_all], dtype=bool)
+
+        def single_gains(players, forms, is_front, base_daily):
+            # exact weekly-lineup gain per day of adding each candidate alone to `players` -> (n, 7)
+            fr = np.zeros((7, 3))
+            bk = np.zeros((7, 3))
+            for d in range(7):
+                f_l = sorted((pl.day_forms[d] for pl in players if pl.pos == "front" and pl.day_forms[d] > 0),
+                             reverse=True)[:3]
+                b_l = sorted((pl.day_forms[d] for pl in players if pl.pos != "front" and pl.day_forms[d] > 0),
+                             reverse=True)[:3]
+                fr[d, :len(f_l)] = f_l
+                bk[d, :len(b_l)] = b_l
+            own = np.where(is_front[:, None, None], fr[None], bk[None])
+            oth = np.where(is_front[:, None, None], bk[None], fr[None])
+            top_own = np.sort(np.concatenate([forms[:, :, None], own], axis=2), axis=2)[:, :, 1:]
+            top5 = np.sort(np.concatenate([top_own, oth], axis=2), axis=2)[:, :, 1:].sum(axis=2)
+            return np.where(forms > 0, top5 - np.asarray(base_daily)[None, :], 0.0)
+
+        def below_threshold(bound):
+            if len(top_heap) < top_n:
+                return False
+            thr = top_heap[0][0]
+            return bound <= thr - 1e-6 * max(1.0, abs(thr))
+
+        pairs_by_courts = {}
+
         # === Evaluate double substitutions (same day) ===
         logger.info("🔄 Evaluating double substitutions (same day)...")
         double_same_count = 0
         t_double_same_start = time.perf_counter()
-        
+
         out_combos_2 = self._generate_out_combinations(
             team_state, untradable_players, must_trade_players, 2
         )
         stats.count_out_combos_2 = len(out_combos_2)
-        
+
         for out_players in out_combos_2:
             out_pos = sorted([p.pos for p in out_players])
-            
-            # Find matching candidates
-            if out_pos == ["front", "front"]:
-                in_candidates_list = list(combinations(front_candidates, 2))
-            elif out_pos == ["back", "back"]:
-                in_candidates_list = list(combinations(back_candidates, 2))
-            else:  # ["back", "front"]
-                in_candidates_list = [(f, b) for f in front_candidates for b in back_candidates]
-                
-            for sub_day in range(1, 8):
-                for in_players in in_candidates_list:
-                    # Skip if any in_player is on team
-                    if any(p.name in team_state.player_names for p in in_players):
+
+            pos_key = tuple(out_pos)
+            if pos_key not in pairs_by_courts:
+                if out_pos == ["front", "front"]:
+                    in_candidates_list = list(combinations(front_candidates, 2))
+                elif out_pos == ["back", "back"]:
+                    in_candidates_list = list(combinations(back_candidates, 2))
+                else:  # ["back", "front"]
+                    in_candidates_list = [(f, b) for f in front_candidates for b in back_candidates]
+                # IN pairs not already on the team and made of two different players (same order). This does not
+                # depend on which players are sold, so it is built once per court combination.
+                vp = [(k, in_players) for k, in_players in enumerate(in_candidates_list)
+                      if not any(p.name in team_state.player_names for p in in_players)
+                      and len(set(p.name for p in in_players)) == len(in_players)]
+                ia = np.array([sl_index[pair[0].name] for _, pair in vp], dtype=int)
+                ib = np.array([sl_index[pair[1].name] for _, pair in vp], dtype=int)
+                pairs_by_courts[pos_key] = (vp, ia, ib)
+            valid_pairs, ia, ib = pairs_by_courts[pos_key]
+
+            # in_players index -> None or (new_players, daily scores, final wallet, week-2 score); day independent
+            pair_cache = {}
+
+            # bounds[i][sub_day - 1]: upper bound of pair i's weighted score when both subs happen on sub_day
+            bounds = None
+            if prune_diff and valid_pairs:
+                out_names = {p.name for p in out_players}
+                rest = [p for p in team_state.players if p.name not in out_names]
+                rest_daily = [self._compute_daily_score(rest, d) for d in range(1, 8)]
+                gains = single_gains(rest, sl_forms, sl_front, rest_daily)
+                vals = np.asarray(rest_daily)[None, :] + gains[ia] + gains[ib]
+                suffix = np.cumsum(vals[:, ::-1], axis=1)[:, ::-1]
+                bounds = w1 * (np.asarray(team_state.prefix_sums[:7])[None, :] + suffix)
+
+            for sub_day in range(first_day, 8):
+                if bounds is not None and len(top_heap) >= top_n:
+                    # The threshold only rises, so pairs already below it now can never enter: one vector filter,
+                    # then the survivors are re-checked one by one against the current threshold.
+                    thr = top_heap[0][0]
+                    col = bounds[:, sub_day - 1]
+                    keep = np.flatnonzero(col > thr - 1e-6 * max(1.0, abs(thr)))
+                    day_pairs_iter = [(int(i), col[i]) for i in keep]
+                else:
+                    day_pairs_iter = [(i, None) for i in range(len(valid_pairs))]
+                for i_pair, bound in day_pairs_iter:
+                    k, in_players = valid_pairs[i_pair]
+                    if bound is not None and below_threshold(bound):
                         continue
-                    # Skip duplicates
-                    if len(set(p.name for p in in_players)) != len(in_players):
-                        continue
-                    
+
                     stats.count_double_same_evaluated += 1
-                    
-                    result = self._evaluate_double_sub_same_day(
-                        team_state, list(out_players), list(in_players), sub_day, extra_salary
-                    )
-                    
-                    if result is None:
+
+                    if k in pair_cache:
+                        info = pair_cache[k]
+                    else:
+                        info = None
+                        feasible = self._evaluate_double_sub_same_day(
+                            team_state, list(out_players), list(in_players), 7, extra_salary
+                        )
+                        if feasible is not None:
+                            new_players = self._apply_substitution(
+                                team_state.players, list(out_players), list(in_players)
+                            )
+                            stats.count_apply_substitution += 1
+                            daily = [self._compute_daily_score(new_players, d) for d in range(1, 8)]
+                            t_w2 = time.perf_counter()
+                            w2_score = week2_of(new_players)
+                            stats.time_week2_baseline += time.perf_counter() - t_w2
+                            info = (new_players, daily, feasible[1], w2_score)
+                        pair_cache[k] = info
+                    if info is None:
                         continue
-                    
+
                     stats.count_double_same_valid += 1
                     double_same_count += 1
-                    total_score, final_wallet = result
-                    
-                    t_w2 = time.perf_counter()
-                    new_players = self._apply_substitution(
-                        team_state.players, list(out_players), list(in_players)
-                    )
-                    stats.count_apply_substitution += 1
-                    week2_score = self._week2_baseline_score(new_players, stats) if self.schedule_second else 0
-                    stats.time_week2_baseline += time.perf_counter() - t_w2
+                    new_players, daily, final_wallet, week2_score = info
+                    total_score = team_state.prefix_sums[sub_day - 1] + suffix_from(daily, sub_day)
                     weighted_score = w1 * total_score + w2 * week2_score
-                    
-                    results.append({
+                    offer(weighted_score, lambda: {
                         "weighted_score": weighted_score,
                         "week1_score": total_score,
                         "week2_score": week2_score,
@@ -1179,224 +1290,162 @@ class FantasyOptimizerPrefixSuffix:
                         "final_players": new_players,
                         "final_wallet": final_wallet
                     })
-                    stats.count_results_total += 1
-                    
+
         stats.time_double_same_eval = time.perf_counter() - t_double_same_start
         logger.info(f"  Evaluated {double_same_count} double sub (same day) scenarios")
-        
-        # === Evaluate double substitutions (different days) - OPTIMIZED ===
+
+        # === Evaluate double substitutions (different days) - prefix/suffix sums ===
         logger.info("🔄 Evaluating double substitutions (different days)...")
         double_diff_count = 0
         t_double_diff_start = time.perf_counter()
-        
-        # OPTIMIZATION: Precompute all valid T1 states with their prefix sums
-        # This avoids recomputing segment scores for every day combination
-        
-        # For different-day subs, first sub creates intermediate team
+        day_pairs = [(d1, d2) for d1 in range(first_day, 7) for d2 in range(d1 + 1, 8)]
+
+        def t1_upper_bounds(players_t1, t1_daily, t1_prefix, extra_forms, extra_front):
+            # max over d1 < d2 of seg1 + seg2 + sum_{d >= d2} (T1_d + gain_d(in2)), for each candidate in2
+            forms = np.vstack([sl_forms, extra_forms]) if len(extra_forms) else sl_forms
+            fronts = np.concatenate([sl_front, extra_front]) if len(extra_forms) else sl_front
+            vals = np.asarray(t1_daily)[None, :] + single_gains(players_t1, forms, fronts, t1_daily)
+            suffix = np.cumsum(vals[:, ::-1], axis=1)[:, ::-1]          # suffix[:, d-1] = sum of days d..7
+            p0, p1 = team_state.prefix_sums, t1_prefix
+            best = np.full(len(forms), -np.inf)
+            pre = -np.inf
+            for d2 in range(first_day + 1, 8):
+                pre = max(pre, p0[d2 - 2] - p1[d2 - 2])                # best d1 = first_day..d2-1
+                best = np.maximum(best, pre + p1[d2 - 1] + suffix[:, d2 - 1])
+            return w1 * best
+
+        def offer_day_pairs(t1_prefix_sums, t2_suffix_sums, week2_score, subs_for, players_t2, final_wallet):
+            nonlocal double_diff_count
+            for day1, day2 in day_pairs:
+                stats.count_double_diff_evaluated += 1
+                stats.count_double_diff_valid += 1
+                double_diff_count += 1
+                score_seg1 = team_state.prefix_sums[day1 - 1]
+                score_seg2 = t1_prefix_sums[day2 - 1] - t1_prefix_sums[day1 - 1]
+                score_seg3 = t2_suffix_sums[day2]
+                total_score = score_seg1 + score_seg2 + score_seg3
+                weighted_score = w1 * total_score + w2 * week2_score
+                offer(weighted_score, lambda: {
+                    "weighted_score": weighted_score,
+                    "week1_score": total_score,
+                    "week2_score": week2_score,
+                    "num_subs": 2,
+                    "subs": subs_for(day1, day2),
+                    "final_players": players_t2,
+                    "final_wallet": final_wallet
+                })
+
+        def t2_suffix(players_t2):
+            t2_daily_scores = [self._compute_daily_score(players_t2, day) for day in range(1, 8)]
+            sums = [0.0] * 8
+            running = 0.0
+            for day in range(7, 0, -1):
+                running += t2_daily_scores[day - 1]
+                sums[day] = running
+            return sums
+
         for (out1,) in out_combos_1:
             cands1 = front_candidates if out1.pos == "front" else back_candidates
-            
+
             for in1 in cands1:
                 if in1.name in team_state.player_names:
                     continue
-                    
-                # Check if first sub is feasible
+
                 wallet_after_1 = extra_salary + out1.salary_my_team - in1.salary_market
                 if wallet_after_1 < 0:
                     continue
-                
-                # Check NBA team constraint for first sub
+
                 nba_counts_t1 = dict(team_state.nba_team_counts)
                 nba_counts_t1[out1.nba_team] = nba_counts_t1.get(out1.nba_team, 0) - 1
                 nba_counts_t1[in1.nba_team] = nba_counts_t1.get(in1.nba_team, 0) + 1
                 if nba_counts_t1[in1.nba_team] > 2:
                     continue
-                    
-                # Build intermediate team T1 and precompute its daily scores + prefix sums
-                players_t1 = self._apply_substitution(
-                    team_state.players, [out1], [in1]
-                )
-                stats.count_apply_substitution += 1
-                
-                # Precompute T1's daily scores and prefix sums ONCE
-                t1_daily_scores = []
-                for day in range(1, 8):
-                    t1_daily_scores.append(self._compute_daily_score(players_t1, day))
-                
+
+                # Intermediate team T1: daily scores + prefix sums once (shared with the single-sub cache)
+                info1 = single_info(out1, in1)
+                if info1 is not None:
+                    players_t1, t1_daily_scores = info1[0], info1[1]
+                else:
+                    players_t1 = self._apply_substitution(team_state.players, [out1], [in1])
+                    stats.count_apply_substitution += 1
+                    t1_daily_scores = [self._compute_daily_score(players_t1, day) for day in range(1, 8)]
                 t1_prefix_sums = [0.0]
                 running = 0.0
                 for score in t1_daily_scores:
                     running += score
                     t1_prefix_sums.append(running)
-                
-                # Generate out combos from T1 for second sub
+
                 team_names_t1 = {p.name for p in players_t1}
+
+                ub = None
+                if prune_diff:
+                    buyback_forms = np.array([out1.day_forms], dtype=float)
+                    ub = t1_upper_bounds(players_t1, t1_daily_scores, t1_prefix_sums,
+                                         buyback_forms, np.array([out1.pos == "front"]))
+                    ub_buyback = ub[-1]
+                    if below_threshold(ub.max()):
+                        stats.count_double_diff_pruned = getattr(stats, "count_double_diff_pruned", 0) + 1
+                        continue
                 tradable_t1 = [p for p in players_t1 if p.name not in untradable_players]
-                
+
                 for out2 in tradable_t1:
                     if out2.name == in1.name:
-                        # Just added player, use market salary for selling
-                        out2_salary = in1.salary_market
+                        out2_salary = in1.salary_market   # just bought: sells at market price
                     else:
                         out2_salary = out2.salary_my_team
-                        
+
                     cands2 = front_candidates if out2.pos == "front" else back_candidates
-                    
-                    # For diff-day subs, we can also buy back out1 (the player we sold in first sub)
-                    # Create a special candidate for out1 with their market price
-                    potential_buyback = None
-                    if out1.pos == out2.pos:  # Can only buy back if same position as out2
-                        # out1.salary_market already contains the market price (looked up from best_filter)
-                        potential_buyback = out1  # Use out1 directly, its salary_market is correct
-                    
-                    for in2 in cands2:
-                        if in2.name in team_names_t1:
+
+                    # The player sold in the first sub may be bought back (same court only)
+                    potential_buyback = out1 if out1.pos == out2.pos else None
+
+                    in2_options = [c for c in cands2 if c.name not in team_names_t1]
+                    if potential_buyback is not None and out1.name not in team_names_t1:
+                        in2_options.append(potential_buyback)
+
+                    for in2 in in2_options:
+                        if ub is not None and below_threshold(ub_buyback if in2 is out1 else ub[sl_index[in2.name]]):
                             continue
-                            
-                        # Check second sub feasibility
                         final_wallet = wallet_after_1 + out2_salary - in2.salary_market
                         if final_wallet < 0:
                             continue
-                            
-                        # Check NBA team constraint for T2
+
                         nba_counts_t2 = dict(nba_counts_t1)
                         nba_counts_t2[out2.nba_team] = nba_counts_t2.get(out2.nba_team, 0) - 1
                         nba_counts_t2[in2.nba_team] = nba_counts_t2.get(in2.nba_team, 0) + 1
                         if nba_counts_t2[in2.nba_team] > 2:
                             continue
-                        
-                        # Build T2 and precompute its daily scores + suffix sums ONCE
+
                         players_t2 = self._apply_substitution(players_t1, [out2], [in2])
                         stats.count_apply_substitution += 1
-                        
-                        t2_daily_scores = []
-                        for day in range(1, 8):
-                            t2_daily_scores.append(self._compute_daily_score(players_t2, day))
-                        
-                        # Suffix sums for T2: suffix[k] = sum of days k..7
-                        t2_suffix_sums = [0.0] * 8  # suffix[8] = 0
-                        running = 0.0
-                        for day in range(7, 0, -1):
-                            running += t2_daily_scores[day - 1]
-                            t2_suffix_sums[day] = running
-                        
-                        # Compute week2 score ONCE for this T2 (not per day combination)
-                        week2_score = self._week2_baseline_score(players_t2, stats) if self.schedule_second else 0
-                        
-                        # Now iterate over all 21 day combinations using precomputed prefix/suffix
-                        for day1 in range(1, 7):
-                            for day2 in range(day1 + 1, 8):
-                                stats.count_double_diff_evaluated += 1
-                                double_diff_count += 1
-                                
-                                # Segment 1: days 1..(day1-1) with T0 -> use team_state.prefix_sums
-                                score_seg1 = team_state.prefix_sums[day1 - 1]
-                                
-                                # Segment 2: days day1..(day2-1) with T1 -> use T1 prefix sums
-                                # sum(day1..day2-1) = prefix[day2-1] - prefix[day1-1]
-                                score_seg2 = t1_prefix_sums[day2 - 1] - t1_prefix_sums[day1 - 1]
-                                
-                                # Segment 3: days day2..7 with T2 -> use T2 suffix sums
-                                score_seg3 = t2_suffix_sums[day2]
-                                
-                                stats.count_compute_segment_score += 2
-                                
-                                total_score = score_seg1 + score_seg2 + score_seg3
-                                weighted_score = w1 * total_score + w2 * week2_score
-                                
-                                stats.count_double_diff_valid += 1
-                                results.append({
-                                    "weighted_score": weighted_score,
-                                    "week1_score": total_score,
-                                    "week2_score": week2_score,
-                                    "num_subs": 2,
-                                    "subs": [
-                                        {"day": day1, "out": out1.name, "in": in1.name,
-                                         "out_salary": out1.salary_my_team,
-                                         "in_salary": in1.salary_market},
-                                        {"day": day2, "out": out2.name, "in": in2.name,
-                                         "out_salary": out2_salary,
-                                         "in_salary": in2.salary_market}
-                                    ],
-                                    "final_players": players_t2,
-                                    "final_wallet": final_wallet
-                                })
-                                stats.count_results_total += 1
-                    
-                    # === BUYBACK SCENARIO: Buy back out1 (the player we sold in first sub) ===
-                    if potential_buyback is not None and out1.name not in team_names_t1:
-                        in2 = potential_buyback
-                        
-                        # Check second sub feasibility (buying back out1 at market price)
-                        final_wallet = wallet_after_1 + out2_salary - in2.salary_market
-                        if final_wallet >= 0:
-                            # Check NBA team constraint for T2
-                            nba_counts_t2 = dict(nba_counts_t1)
-                            nba_counts_t2[out2.nba_team] = nba_counts_t2.get(out2.nba_team, 0) - 1
-                            nba_counts_t2[in2.nba_team] = nba_counts_t2.get(in2.nba_team, 0) + 1
-                            
-                            if nba_counts_t2[in2.nba_team] <= 2:
-                                # Build T2 with out1 bought back
-                                players_t2 = self._apply_substitution(players_t1, [out2], [in2])
-                                stats.count_apply_substitution += 1
-                                
-                                t2_daily_scores = []
-                                for day in range(1, 8):
-                                    t2_daily_scores.append(self._compute_daily_score(players_t2, day))
-                                
-                                t2_suffix_sums = [0.0] * 8
-                                running = 0.0
-                                for day in range(7, 0, -1):
-                                    running += t2_daily_scores[day - 1]
-                                    t2_suffix_sums[day] = running
-                                
-                                week2_score = self._week2_baseline_score(players_t2, stats) if self.schedule_second else 0
-                                
-                                for day1 in range(1, 7):
-                                    for day2 in range(day1 + 1, 8):
-                                        stats.count_double_diff_evaluated += 1
-                                        double_diff_count += 1
-                                        
-                                        score_seg1 = team_state.prefix_sums[day1 - 1]
-                                        score_seg2 = t1_prefix_sums[day2 - 1] - t1_prefix_sums[day1 - 1]
-                                        score_seg3 = t2_suffix_sums[day2]
-                                        
-                                        total_score = score_seg1 + score_seg2 + score_seg3
-                                        weighted_score = w1 * total_score + w2 * week2_score
-                                        
-                                        stats.count_double_diff_valid += 1
-                                        results.append({
-                                            "weighted_score": weighted_score,
-                                            "week1_score": total_score,
-                                            "week2_score": week2_score,
-                                            "num_subs": 2,
-                                            "subs": [
-                                                {"day": day1, "out": out1.name, "in": in1.name,
-                                                 "out_salary": out1.salary_my_team,
-                                                 "in_salary": in1.salary_market},
-                                                {"day": day2, "out": out2.name, "in": in2.name,
-                                                 "out_salary": out2_salary,
-                                                 "in_salary": in2.salary_market}
-                                            ],
-                                            "final_players": players_t2,
-                                            "final_wallet": final_wallet
-                                        })
-                                        stats.count_results_total += 1
-        
+                        suffix_sums = t2_suffix(players_t2)
+                        week2_score = week2_of(players_t2)
+
+                        def subs_for(day1, day2, out2=out2, in2=in2, out2_salary=out2_salary):
+                            return [
+                                {"day": day1, "out": out1.name, "in": in1.name,
+                                 "out_salary": out1.salary_my_team,
+                                 "in_salary": in1.salary_market},
+                                {"day": day2, "out": out2.name, "in": in2.name,
+                                 "out_salary": out2_salary,
+                                 "in_salary": in2.salary_market}
+                            ]
+
+                        offer_day_pairs(t1_prefix_sums, suffix_sums, week2_score, subs_for, players_t2, final_wallet)
+
         stats.time_double_diff_eval = time.perf_counter() - t_double_diff_start
         logger.info(f"  Evaluated {double_diff_count} double sub (different days) scenarios")
-        
-        # Filter to only valid results BEFORE sorting
-        valid_results = [r for r in results if self._check_team_constraints(r["final_players"])]
-        logger.info(f"📋 {len(valid_results)} valid results out of {len(results)} total")
-        
-        # Sort valid results by weighted score
+
+        # Best first; ties keep evaluation order (same as a stable sort of all valid results)
         t_sort_start = time.perf_counter()
-        valid_results.sort(key=lambda x: x["weighted_score"], reverse=True)
+        top_heap.sort(key=lambda x: (-x[0], -x[1]))
+        top_results = [r for _, _, r in top_heap]
         stats.time_sort_results = time.perf_counter() - t_sort_start
-        
-        # Take top N from valid results
-        top_results = valid_results[:top_n]
+        for r in top_results:
+            if not self._check_team_constraints(r["final_players"]):   # safety net, never expected
+                logger.warning("⚠️ Invalid roster reached the top results: %s", r["subs"])
+            if self.schedule_second and not need_week2:
+                r["week2_score"] = self._week2_baseline_score(r["final_players"], stats)
         
         # Format output
         t_format_start = time.perf_counter()

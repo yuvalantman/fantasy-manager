@@ -268,11 +268,16 @@
     const type = $("#sub_type").value;
     const body = { option: "best_substitutions", sub_type: type, top_n: parseInt($("#top_n").value) || 5, untradable_players: S.untradable, must_trade_players: S.mustTrade, sub_day: $("#sub_day").value || null, injured_pool_players: P.subInj.items };
     if (type === "late_week_sub") { body.late_week_day = parseInt($("#late_week_day").value) || 7; body.subs_remaining = parseInt($("#subs_remaining").value) || 2; }
+    if (WEEK_WEIGHTS[type]) {
+      const w1 = parseFloat($("#week1_weight").value), w2 = parseFloat($("#week2_weight").value);
+      if (!(w1 >= 0) || !(w2 >= 0) || w1 + w2 <= 0) return toast("Week weights must be non-negative numbers, not both 0.", "error");
+      body.week1_weight = w1; body.week2_weight = w2;
+    }
     const msg = type === "weekly_anyday" || type === "biweekly" ? slow("Searching substitutions… this can take up to 30 seconds") : "Searching substitutions…";
     await withLoader($("#btn_subs"), $("#loading_spinner_subs"), msg, async () => {
       const { data } = await API.post("/compute_result", body);
       if (data.error) { out.innerHTML = notice(data.error); return toast(data.error, "error"); }
-      S.subs = data.top_substitutions; S.subType = type; S.subIdx = 0; S.injured = data.injured_on_team || []; renderSub(); showResults(out);
+      S.subs = data.top_substitutions; S.subType = type; S.subIdx = 0; S.injured = data.injured_on_team || []; S.subWeights = data.week_weights || null; renderSub(); showResults(out);
     });
   }
   function pager(idx, n, attr) {
@@ -285,6 +290,25 @@
     return plan.substitution_plan.subs.map((s) => `<div class="swap ${late ? "late" : ""}"><div class="when">${late ? icon("moon") : icon("calendar")} ${DAYS[s.day - 1] || "Day " + s.day} (day ${s.day})${late ? " · current week" : ""}</div>
       <span class="tag out">▼ OUT</span><span><strong>${esc(s.out)}</strong> <span class="muted">${money(s.out_salary)}</span></span>
       <span class="tag in">▲ IN</span><span><strong>${esc(s.in)}</strong> <span class="muted">${money(s.in_salary)}</span></span></div>`).join("");
+  }
+  // Week weights per mode: defaults and what "week 1" / "week 2" mean there.
+  const WEEK_WEIGHTS = {
+    weekly_anyday: { w: [1, 0], l: ["This week", "Next week"], hint: "Score = w1 × this week with the subs + w2 × next week with the same final team (no further subs)." },
+    late_week_sub: { w: [0.8, 0.2], l: ["Rest of week + next", "Week after"], hint: "Score = w1 × (rest of this week + next week) + w2 × the week after, with the same final team." },
+    biweekly: { w: [1, 1], l: ["Week 1", "Week 2"], hint: "Score = w1 × week 1 + w2 × week 2 (each week with its own subs). 1 / 1 is the plain two-week total." },
+  };
+  function onSubTypeChange() {
+    const t = $("#sub_type").value, cfg = WEEK_WEIGHTS[t];
+    $("#late_week_options").hidden = t !== "late_week_sub";
+    $("#week_weights").hidden = !cfg;
+    if (!cfg) return;
+    $("#week1_weight").value = cfg.w[0]; $("#week2_weight").value = cfg.w[1];
+    $("#week1_weight_label").textContent = `${cfg.l[0]} (w1)`; $("#week2_weight_label").textContent = `${cfg.l[1]} (w2)`;
+    $("#week_weights_hint").textContent = cfg.hint;
+  }
+  function weightNote() {
+    const w = S.subWeights;
+    return w ? `${num(w[0])} × week 1 + ${num(w[1])} × week 2` : "";
   }
   function renderSub() {
     const out = $("#subs_results"), list = S.subs, i = S.subIdx, r = list[i], t = S.subType;
@@ -299,13 +323,15 @@
     } else if (t === "biweekly") {
       const wk = (w, n) => `<div class="card" style="margin:0"><h3>${icon("calendar")} Week ${n}</h3>
         <div class="stats" style="margin-top:10px">${stat("New form", num(w.new_form), `current ${num(w.current_form)}`)}${stat("Salary", money(w.salary))}</div>
-        <p>${tags(w.substitutions_out, "out")}</p><p style="margin-top:6px">${tags(w.substitutions_in, "in")}</p>${courts(w.new_team)}${schedDetails(`Week ${n} schedule`, w.weekly_sched)}</div>`;
-      body = `<div class="stats">${stat("Total bi-weekly form", num(r.total_biweekly_form), "", "hero")}</div><div class="two-col">${wk(r.week1, 1)}${wk(r.week2, 2)}</div>`;
+        ${Array.isArray(w.subs) ? subList({ num_subs: w.subs.length, substitution_plan: { subs: w.subs } }, false) : `<p>${tags(w.substitutions_out, "out")}</p><p style="margin-top:6px">${tags(w.substitutions_in, "in")}</p>`}${courts(w.new_team)}${schedDetails(`Week ${n} schedule`, w.weekly_sched)}</div>`;
+      const [b1, b2] = S.subWeights || [1, 1], plain = b1 === 1 && b2 === 1;
+      body = `<div class="stats">${plain ? stat("Total bi-weekly form", num(r.total_biweekly_form), "week 1 + week 2", "hero")
+        : stat("Weighted total", num(r.weighted_total), weightNote(), "hero") + stat("Unweighted total", num(r.total_biweekly_form), "week 1 + week 2")}</div><div class="two-col">${wk(r.week1, 1)}${wk(r.week2, 2)}</div>`;
     } else {
       const late = t === "late_week_sub";
       const wallet = r.substitution_plan;
-      body = `<div class="stats">${stat("Weighted score", num(r.total_score), late ? "0.8 × week 1 + 0.2 × week 2" : "", "hero")}
-        ${late ? stat("Week 1 combined", num(r.week1_score), `partial ${num(r.partial_week_score)} · next ${num(r.next_week_score)}`) + stat("Week 2 lookahead", num(r.week2_score))
+      body = `<div class="stats">${stat("Weighted score", num(r.total_score), weightNote(), "hero")}
+        ${late ? stat("Week 1 combined", num(r.week1_score), `partial ${num(r.partial_week_score)} · next ${num(r.next_week_score)}`) + stat("Week after", num(r.week2_score))
                : stat("Week 1 form", num(r.week1_score)) + (r.week2_score != null ? stat("Week 2 baseline", num(r.week2_score)) : "")}
         ${stat("Team salary", money(r.new_salary), `wallet ${money(wallet.starting_wallet)} → ${money(wallet.final_wallet)}`, "", "Starting wallet and what is left after the subs")}</div>
         <h4 class="section-title">${icon("swap")} Substitutions (${r.num_subs})${late && wallet.sub_day_current_week ? ` · made on day ${wallet.sub_day_current_week}` : ""}</h4>${subList(r, late)}
@@ -506,7 +532,7 @@
     $("#matrix_sort").onchange = renderMatrix; setupPlayerTable();
     $("#btn_best_team").onclick = fetchBestTeam; $("#btn_biweekly").onclick = fetchBiweekly;
     $("#btn_subs").onclick = fetchSubs; $("#btn_untradable").onclick = chooseUntradable; $("#btn_musttrade").onclick = chooseMustTrade;
-    $("#sub_type").onchange = (e) => ($("#late_week_options").hidden = e.target.value !== "late_week_sub");
+    $("#sub_type").onchange = onSubTypeChange; onSubTypeChange();
     $("#btn_wildcard").onclick = fetchWildcard; $("#btn_calc_budget").onclick = calcBudget;
     $("#btn_schedule").onclick = fetchSchedule; $("#btn_add_player").onclick = addPlayer;
     $("#biweekly_results").addEventListener("click", (e) => { const b = e.target.closest("[data-use-bi]"); if (b) useBiweekly(+b.dataset.useBi); });

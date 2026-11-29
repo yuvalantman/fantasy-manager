@@ -117,8 +117,9 @@ Every service method returns `(body, status)`; errors are `{"error": "..."}`. Pe
   fit (<=5 per court, <=2 per NBA team, price <= cap).
 - `best_substitutions`: `sub_type` in {`weekly`, `weekly_anyday`, `late_week_sub`, `biweekly`}, `top_n`,
   `untradable_players`, `must_trade_players` (1-2 players that must leave), `injured_pool_players`, `sub_day` (weekly and
-  biweekly only), `late_week_day` (5-7), `subs_remaining` (1-2), optional `week1_weight/week2_weight`.
-  -> `{top_substitutions:[...], injured_on_team:[names]}`.
+  biweekly only), `late_week_day` (5-7), `subs_remaining` (1-2), `week1_weight/week2_weight` (non-negative, not both 0;
+  the dashboard always sends them; defaults when missing: biweekly 1/1, any-day and late-week 1/0)
+  -> `{top_substitutions:[...], injured_on_team:[names], week_weights:[w1, w2]}` (`week_weights` for all but weekly).
 
 ### Session keys
 `user_team` (list of dicts), `extra_salary`, `updated_players_df` (pool snapshot at save time), `schedule_week1/2`,
@@ -171,14 +172,19 @@ Finds the best 1-2 swaps for the saved team for one gameweek (`sub_type=weekly`)
 1. Build a player x day matrix `Day1..Day7` (Form if the NBA team plays that day else 0) for the team and the pool (the pool
    excludes your players).
 2. `base_lineup` = per-day lineups of the current team (`build_day_lineup`); baseline = current weekly form.
-3. Pre-generate every IN option: single players keyed by court (`F`/`B`) and **pairs** keyed `FF`/`BB`/`FB`, each with its
-   total market price, sorted by price (and a parallel sorted price list).
+3. Pre-generate every IN option (`InOptions`): single players keyed by court (`F`/`B`) and **pairs** keyed `FF`/`BB`/`FB`
+   (numpy index arrays, same order as `itertools.combinations`), each sorted by total market price (stable sort).
 4. For each OUT set (1 or 2 players of the team), skipping `untradable` players and applying `must_trade` (the OUT set must
    include a must-trade player; with 2 must-trades only 2-player swaps count): the budget is `out_held_price_sum +
    extra_salary`; use `bisect` on the price list to take all IN options of the **same court composition** that fit.
-5. For each candidate: clone the lineup with the OUT players removed once (`update_day_lineup_remove`), add the IN players
-   (`update_day_lineup_add`, which only touches days the player plays) and sum the 7 days (`evaluate_swap_fast`). Keep a
-   min-heap of the top N (`top_n`) that beat the no-sub baseline.
+5. Remove the OUT players from a clone of the lineup once (`update_day_lineup_remove`; lineups keep every playing player
+   per court in `all_front`/`all_back`, so the best bench player steps in). **Exact bound pruning**: compute every pool
+   player's single gain over the removed lineup in one numpy pass (`InOptions.single_gains`); the daily lineup value is
+   the weighted rank of a laminar matroid (<=3F, <=3B, <=5), hence submodular, so `gain(p1) + gain(p2)` bounds a pair's
+   gain. IN options whose bound cannot beat the current heap minimum are skipped (the threshold only rises, so the result
+   is identical to evaluating everything). The rest are evaluated in the original order: add the IN players
+   (`update_day_lineup_add`) and sum the days (`evaluate_swap_fast`). Keep a min-heap of the top N (`top_n`) that beat
+   the no-sub baseline. Typically < 0.1% of the affordable swaps are evaluated.
 6. The winners are re-scored with `print_weekly_form` (ground truth daily schedule) and re-sorted. `sub_day` > 1 means days
    before it use the old team and the rest the new team; optimization then only counts days `sub_day..7`.
 - Courts are preserved by construction (F-for-F, B-for-B, FF/BB/FB). **The per-NBA-team cap (max 2) is NOT checked in this
@@ -187,19 +193,29 @@ Finds the best 1-2 swaps for the saved team for one gameweek (`sub_type=weekly`)
   `(new_form, current_form, new_salary, out_names, in_names, new_team_records, weekly_schedule)`.
 
 ### 5.4 Bi-weekly substitutions: `find_best_Biweekly_substitutions` (optimizer.py)
-Plan = 0-2 subs before week 1 and 0-2 more before week 2, maximizing `week1_form + week2_form`; one global budget
-(`start_total + extra_salary`).
-1. Week-1 candidates = `find_best_weekly_substitutions` with `top_n_week1 = max(4*top_n, top_n+10)` (or
-   `week1_candidates` when reduced) plus the no-sub option.
-2. For each candidate team, build a second `FantasyOptimizer` on week 2's schedule starting from that team and run
-   `find_best_weekly_substitutions_second` (same swap search, `max_total_salary` enforcing the global budget). Up to 4 week-2
-   options per week-1 candidate are combined (`range(0, min(4, ...))`).
-3. Keep a heap of the best `top_n` totals. Slow: about 225 s with the full search on the demo data; the demo uses
-   `week1_candidates=2` (about 50 s).
+Plan = 0-2 subs before week 1 and 0-2 more before week 2, maximizing `weighted_total = week1_weight * week1_form +
+week2_weight * week2_form` (default 1/1; plans also carry the plain `total_biweekly_form`); one global budget
+(`start_total + extra_salary`). Week-1 candidates are still chosen by week-1 score alone, whatever the weights.
+Both weeks use the **any-day search** (5.5) through `_any_day_options(team, schedule, wallet, untradable, must_trade,
+n_options, min_sub_day)`: it runs `find_best_weekly_substitutions_any_day(w1=1, w2=0)` and keeps one plan per distinct
+final roster (the same trades on other days collapse; equal scores prefer the roster with more total form).
+1. Week 1: schedule 1, wallet = `extra_salary`, untradable and must-trade apply, subs only on days >= `sub_day`
+   (`min_sub_day`; days before are played by the current team). The best `max(50, 4*top_n)` distinct rosters (or
+   `week1_candidates` when reduced) are the candidates, the no-sub roster included when it ranks.
+2. Week 2 from each candidate: schedule 2, wallet = `max_total_salary - week1_salary`, untradable kept; kept players
+   sell at the held price, week-1 arrivals at the price paid. Up to 4 week-2 options per candidate are combined.
+   Both weeks' `subs` carry `day`. (`find_best_weekly_substitutions` / `_second` are no longer called by this mode.)
+3. Keep a heap of the best `top_n` weighted totals. A `⏱️ Bi-weekly timing` log line splits the time.
+- Speed (demo data, full search, 50 candidates): about 2-3 s. Before the Nov 2026 work it took ~230 s with 20
+  candidates and one fixed sub day per week (94% of that was the 20 week-2 searches, ~11 M lineup evaluations).
+  Any-day subs find better plans (demo data: 1623.4 vs 1611.2; with `sub_day=3`, 1537.0 vs 1526.5).
+- It is still a heuristic: only the top week-1 candidates (by week-1 score) are extended. The default was raised from
+  20 to 50 because on the demo data with `sub_day=3` 20 candidates missed a better plan (1520.7 vs 1526.5; 50, 100 and
+  200 all give 1526.5). Cost is about 0.05-0.1 s per candidate.
 
 ### 5.5 Any-day substitutions: `FantasyOptimizerPrefixSuffix.find_best_weekly_substitutions_any_day`
 (optimizer_prefix_suffix.py, about 2200 lines; also `docs/OPTIMIZER_ALGORITHM.md`)
-Like 5.3 but a swap can happen on **any day 1-7** and the two subs can be on different days.
+Like 5.3 but a swap can happen on **any day 1-7** (or from `min_sub_day` on) and the two subs can be on different days.
 - Data model: `PlayerData` (name, pos, nba_team, form, `salary_my_team` = what selling brings, `salary_market` = what buying
   costs, `day_bitmask`, `day_forms`). For your own players `salary_my_team` = the price you typed; for pool players both
   equal the market price. `TeamState` holds per-day sorted front/back forms, daily scores and prefix sums.
@@ -214,11 +230,21 @@ Like 5.3 but a swap can happen on **any day 1-7** and the two subs can be on dif
   and must stay >= 0 (a player bought then sold again is sold at market price); `_check_team_constraints` requires 10
   players, 5F+5B and **max 2 per NBA team**; untradable/must-trade rules apply.
 - Objective: `weighted = w1 * week1_score + w2 * week2_baseline` (week-2 baseline = the resulting roster with no further subs
-  on the second schedule, computed once per final roster). The app calls it with `w1=1.0, w2=0.0` (the stat tile "Week 2
-  baseline" is informational).
+  on the second schedule, cached per roster). Weights come from the dashboard (default 1/0; then the "Week 2 baseline"
+  stat is informational and is computed only for the returned plans).
+- Speed details (Nov 2026, results identical to before): feasibility and the 7 daily scores of a new roster are computed
+  once per (out, in) choice and reused for every sub day (summed in the same order, so floats are identical); results go
+  into a top-N heap (ties keep evaluation order, like the old stable sort) instead of a ~500k-dict list; final rosters are
+  only re-validated one by one when the starting roster itself breaks a rule (the loops keep 5F+5B and the NBA cap).
+- Exact bound pruning when `w2 == 0 and w1 > 0`: same-day pairs use `score(R + a + b) <= R + gain(a) + gain(b)` per day
+  (R = team minus the sold pair; one numpy pass per sold pair, then a per-day vector filter against the heap threshold);
+  different-day second subs use `score(T1 - out2 + in2) <= T1 + gain_T1(in2)` (independent of out2; one pass per T1).
+  Skipped options could never enter the top N, the rest are evaluated exactly in the original order: identical output.
+- The 60-player shortlist is a heuristic, but on the demo data the top 5 plans equal an exhaustive search (whole pool, no
+  domination pruning; 36-80 s) in 5 scenarios.
 - Output per plan: `substitution_plan` {subs:[{day,out,in,out_salary,in_salary}], starting_wallet, final_wallet}, `final_team`
   (each row's `Salary` = the held price for kept players, market price for incoming), `weekly_schedule`, `legal`.
-- `PerformanceStats` prints a timing table; about 9-15 s on the demo data. The module also defines a module-level
+- `PerformanceStats` prints a timing table; about 0.1 s on the demo data (0.7 s with a week-2 weight, where the bound pruning is off; was 8 s). The module also defines a module-level
   `_evaluate_scenario_worker` meant for multiprocessing (the service does not use it).
 
 ### 5.6 Late-week substitutions: `find_best_late_week_substitutions` (same class)
@@ -226,8 +252,7 @@ Scenario: it is day X of the current week (Fri/Sat/Sun) with N subs left. Subs h
 through the rest of this week **and** the next full week. Score A = partial week (days X..7 on the current week's schedule)
 + next week (full); Score B = the week after. Objective `w1*A + w2*B`; same shortlist, pruning and wallet rules as 5.5 with
 at most `subs_remaining` (1-2) subs on that single day.
-- **Known issue (UI vs code)**: the UI text says "Score = 0.8 x (partial + next) + 0.2 x week after", but the service passes
-  `w1=1.0, w2=0.0` (defaults of `week1_weight/week2_weight`, never sent by the UI), so `total_score == week1_score`.
+- Weights come from the dashboard's Week weights box (default 0.8 / 0.2). About 0.4 s on the demo data.
 
 ### 5.7 Wildcard: `WildcardOptimizer.find_best_wildcard_teams` (wildcard.py)
 Builds the best complete 10-player team from scratch for three consecutive gameweeks, objective
@@ -252,8 +277,8 @@ It is a **heuristic** (diverse good teams), not a proof of optimality.
 
 ### 5.8 Reduced search
 `FantasyService(reduced_search=True)` (demo/Pyodide): wildcard as above; bi-weekly substitutions `week1_candidates=2`.
-Single native timings on the demo data (not a benchmark): any-day about 9 s, weekly 7-12 s, bi-weekly subs 225 s full, wildcard
-182 s full. In the browser the reduced runs take 1-2 minutes.
+Single native timings on the demo data (not a benchmark): any-day about 0.1 s (was 8 s), late-week 0.4 s, weekly under
+1 s (was ~16 s), bi-weekly subs 2-3 s full (was ~230 s), wildcard 182 s full. In the browser the reduced runs take 1-2 minutes.
 
 ## 6. Frontend (`templates/index.html`, `templates/static/`)
 
@@ -278,7 +303,9 @@ names from `sample_team.json` and prices from the data, and sets extra salary so
 Weekly Schedule page also shows the team x day **matrix** (both selected GWs, your teams starred).
 
 Substitution UI: modes weekly / any-day / late-week / bi-weekly; untradable and must-trade pickers; injured-pool chips;
-optional substitution day; paging between plans; per-plan courts, trades, schedule accordion.
+optional substitution day; **Week weights** box (w1/w2 inputs, shown for any-day, late-week and bi-weekly, defaults reset
+per mode by `WEEK_WEIGHTS`/`onSubTypeChange` in app.js: 1/0, 0.8/0.2, 1/1); paging between plans; per-plan courts, trades,
+schedule accordion.
 Pyodide demo specifics: `index.html` is rendered with `static_demo=True` (boot overlay + `js/pyodide-backend.js`), assets
 resolve to `static/...`, `window.STATIC_DEMO` makes loaders say "can take 1-2 minutes".
 
@@ -286,7 +313,8 @@ resolve to `static/...`, `window.STATIC_DEMO` makes loaders say "can take 1-2 mi
 
 - `python -m pytest` (~2-3 min; needs only pandas/numpy/scipy/flask/flask-session; selenium optional). Runs on `demo/data`,
   asserts rules and invariants, not exact scores: best-team caps, legal weekly and any-day plans, untradable rule, held
-  price conserved (`new total + wallet == old total + extra`), injured player scores 0, players table, matrix, Flask demo
+  price conserved (`new total + wallet == old total + extra`), injured player scores 0, lineup removal promotes the bench,
+  bi-weekly plans consistent (week-2 score = its displayed daily totals) and within budget, players table, matrix, Flask demo
   routes, Pyodide router JSON, `data_loader` path handling (scraper stubbed). Slow tests are marked `slow`.
 - After changing `templates/`, `services.py`, `router.py` or any optimizer: **`python demo/build_docs.py`** and commit `docs/`
   (it deletes and regenerates only index.html, js/, py/, static/, .nojekyll).
@@ -310,8 +338,9 @@ resolve to `static/...`, `window.STATIC_DEMO` makes loaders say "can take 1-2 mi
 ## 9. Known issues and open questions
 
 1. `BestTeamFinder.find_best_team` can return 9 players (repair drops a player when no replacement fits).
-2. Late-week UI text claims 0.8/0.2 weighting, code uses 1.0/0.0 (section 5.6). Decide which is intended.
-3. Weekly substitutions (5.3) and bi-weekly substitutions (5.4) do not enforce the max-2-per-NBA-team rule on the result.
+2. (Resolved Nov 2026) Week weights are now set in the dashboard; late-week defaults to the documented 0.8/0.2.
+3. Weekly substitutions (5.3) do not enforce the max-2-per-NBA-team rule (bi-weekly now uses the any-day search in
+   both weeks, which does).
 4. The injured-on-my-team rule is only "form = 0"; the optimizer keeps him when removing him is not the best use of the two
    subs (an optional stronger ranking penalty was offered but not implemented).
 5. Scraper is fragile (generated class names) and needs Chrome; no CI; no LICENSE file (all rights reserved by default);
